@@ -9,7 +9,7 @@ import (
 )
 
 func TestStoreCreateAndRevision(t *testing.T) {
-	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10, "EUR")
+	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -19,7 +19,7 @@ func TestStoreCreateAndRevision(t *testing.T) {
 	item := testItem("a1", "Leche", "frescos")
 	item.PriceMinor = int64Ptr(120)
 	created, err := st.Create(item)
-	if err != nil || created.Revision != 1 || created.Currency != "EUR" {
+	if err != nil || created.Revision != 1 || created.Currency != "MXN" {
 		t.Fatalf("Create = %+v, %v", created, err)
 	}
 	if st.Count() != 1 {
@@ -52,7 +52,7 @@ func TestStoreCreateAndRevision(t *testing.T) {
 }
 
 func TestStoreCreateManyIsOrderedAndIdempotent(t *testing.T) {
-	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 2, "EUR")
+	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestStoreCreateManyIsOrderedAndIdempotent(t *testing.T) {
 }
 
 func TestStoreUpdateManyPurchased(t *testing.T) {
-	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10, "EUR")
+	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestStoreUpdateManyPurchased(t *testing.T) {
 }
 
 func TestStoreClearPurchasedBefore(t *testing.T) {
-	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10, "EUR")
+	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestStoreClearPurchasedBefore(t *testing.T) {
 
 func TestStorePersistsAndReloads(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "shopping.json")
-	st, err := NewStore(file, 10, "EUR")
+	st, err := NewStore(file, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,18 +157,18 @@ func TestStorePersistsAndReloads(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	reloaded, err := NewStore(file, 10, "USD")
+	reloaded, err := NewStore(file, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, ok := reloaded.Get("a")
-	if !ok || got.Title != "Leche" || got.Currency != "USD" || got.Unit == nil || *got.Unit != "l" {
+	if !ok || got.Title != "Leche" || got.Currency != "MXN" || got.Unit == nil || *got.Unit != "l" {
 		t.Fatalf("reloaded = %+v", got)
 	}
 }
 
 func TestStoreDefaultMaxItems(t *testing.T) {
-	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 0, "EUR")
+	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func TestStoreDefaultMaxItems(t *testing.T) {
 }
 
 func TestStoreMaxItems1000(t *testing.T) {
-	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), DefaultMaxItems, "EUR")
+	st, err := NewStore(filepath.Join(t.TempDir(), "shopping.json"), DefaultMaxItems)
 	if err != nil {
 		t.Fatal(err)
 	}

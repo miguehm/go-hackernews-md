@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"hnmd/internal/shopping"
 	"hnmd/internal/todo"
 )
 
@@ -84,11 +83,4 @@ func writeShoppingRevisionConflict(w http.ResponseWriter, current int) {
 	writeErrorWith(w, http.StatusPreconditionFailed, "revision_conflict", "shopping item revision does not match", errorOptions{
 		currentRevision: &current,
 	})
-}
-
-func (h *ShoppingHandler) shoppingCurrency() string {
-	if h.store == nil {
-		return shopping.DefaultCurrency
-	}
-	return h.store.Currency()
 }

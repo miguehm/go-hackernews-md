@@ -17,7 +17,7 @@ import (
 
 func newShoppingRouter(t *testing.T, writes bool, apiKeys []string) (*shopping.Store, http.Handler) {
 	t.Helper()
-	st, err := shopping.NewStore(filepath.Join(t.TempDir(), "shopping.json"), 1000, "EUR")
+	st, err := shopping.NewStore(filepath.Join(t.TempDir(), "shopping.json"), 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestShoppingCRUDAndIdempotency(t *testing.T) {
 	if err := json.NewDecoder(created.Body).Decode(&item); err != nil {
 		t.Fatal(err)
 	}
-	if item.Title != "Leche entera" || len(item.Tags) != 2 || item.Tags[0] != "frescos" || item.Currency != "EUR" || item.Purchased || item.PurchasedAt != nil {
+	if item.Title != "Leche entera" || len(item.Tags) != 2 || item.Tags[0] != "frescos" || item.Currency != "MXN" || item.Purchased || item.PurchasedAt != nil {
 		t.Fatalf("item = %+v", item)
 	}
 
@@ -416,11 +416,11 @@ func TestShoppingPresentationRoutesRemoved(t *testing.T) {
 }
 
 func TestShoppingStatusCount(t *testing.T) {
-	st, err := shopping.NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10, "EUR")
+	st, err := shopping.NewStore(filepath.Join(t.TempDir(), "shopping.json"), 10)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Create(shopping.Item{ID: "a", Title: "A", Tags: []string{}, Quantity: 1, Currency: "EUR", CreatedAt: "2026-11-28T09:00:00Z", UpdatedAt: "2026-11-28T09:00:00Z", Revision: 1}); err != nil {
+	if _, err := st.Create(shopping.Item{ID: "a", Title: "A", Tags: []string{}, Quantity: 1, Currency: "MXN", CreatedAt: "2026-11-28T09:00:00Z", UpdatedAt: "2026-11-28T09:00:00Z", Revision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	h := NewStatusHandler(store.New(), nil, st, false, "test")

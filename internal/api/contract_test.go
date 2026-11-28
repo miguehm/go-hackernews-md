@@ -74,7 +74,7 @@ func contractFixtures(t *testing.T) (*store.Store, *todo.Store, *shopping.Store)
 	if err != nil {
 		t.Fatal(err)
 	}
-	shoppingStore, err := shopping.NewStore(filepath.Join(t.TempDir(), "shopping.json"), 100, "EUR")
+	shoppingStore, err := shopping.NewStore(filepath.Join(t.TempDir(), "shopping.json"), 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestResponsesMatchOpenAPIContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	emptyShopping, err := shopping.NewStore(filepath.Join(t.TempDir(), "empty-shopping.json"), 100, "EUR")
+	emptyShopping, err := shopping.NewStore(filepath.Join(t.TempDir(), "empty-shopping.json"), 100)
 	if err != nil {
 		t.Fatal(err)
 	}

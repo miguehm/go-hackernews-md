@@ -84,8 +84,8 @@ info:
     - La representación Markdown (`/shopping.md`) y el índice `/shopping/top`
       se retiraron en 1.9.0; el cliente pinta la lista desde el JSON.
     - `totals` suma solo los ítems con precio; `unpriced_open` indica cuántos
-      pendientes no tienen precio. La moneda se configura con
-      `SHOPPING_CURRENCY` (default `EUR`).
+      pendientes no tienen precio. La moneda es fija `MXN` para todo
+      el servidor.
     - Los pendientes se ordenan por tag primario y, dentro de cada tag, por
       fecha límite ascendente; los comprados van al final por `purchased_at`
       descendente.
@@ -973,7 +973,7 @@ paths:
                       due_soon: 1
                       overdue: 0
                     totals:
-                      currency: EUR
+                      currency: MXN
                       open_minor: 1840
                       purchased_minor: 110
                       total_minor: 1950
@@ -1006,7 +1006,7 @@ paths:
                         quantity: 2
                         unit: kg
                         price_minor: 240
-                        currency: EUR
+                        currency: MXN
                         purchased: false
                         created_at: '2026-11-28T09:00:00Z'
                         updated_at: '2026-11-28T09:00:00Z'
@@ -1067,7 +1067,7 @@ paths:
                       due_soon: 1
                       overdue: 0
                     totals:
-                      currency: EUR
+                      currency: MXN
                       open_minor: 1840
                       purchased_minor: 110
                       total_minor: 1950
@@ -1171,7 +1171,7 @@ paths:
                     quantity: 1
                     unit: l
                     price_minor: 120
-                    currency: EUR
+                    currency: MXN
                     purchased: false
                     created_at: '2026-11-28T10:00:00Z'
                     updated_at: '2026-11-28T10:00:00Z'
@@ -1236,7 +1236,7 @@ paths:
                         quantity: 2
                         unit: l
                         price_minor: 240
-                        currency: EUR
+                        currency: MXN
                         purchased: false
                         created_at: '2026-11-28T10:00:00Z'
                         updated_at: '2026-11-28T10:00:00Z'
@@ -1327,7 +1327,7 @@ paths:
                     quantity: 2
                     unit: l
                     price_minor: 240
-                    currency: EUR
+                    currency: MXN
                     purchased: false
                     created_at: '2026-11-28T09:00:00Z'
                     updated_at: '2026-11-28T09:00:00Z'
@@ -1396,7 +1396,7 @@ paths:
                     quantity: 2
                     unit: l
                     price_minor: 240
-                    currency: EUR
+                    currency: MXN
                     purchased: true
                     created_at: '2026-11-28T09:00:00Z'
                     updated_at: '2026-11-28T11:00:00Z'
@@ -2580,9 +2580,8 @@ components:
           type: string
           pattern: '^[A-Z]{3}$'
           description: |
-            Moneda ISO 4217 del servidor (`SHOPPING_CURRENCY`, default `EUR`).
-            Solo lectura.
-          example: EUR
+            Moneda ISO 4217 fija del servidor (`MXN`). Solo lectura.
+          example: MXN
         purchased:
           type: boolean
         created_at:
@@ -2631,7 +2630,7 @@ components:
         currency:
           type: string
           pattern: '^[A-Z]{3}$'
-          example: EUR
+          example: MXN
         open_minor:
           type: integer
           minimum: 0

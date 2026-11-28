@@ -47,7 +47,6 @@ type Config struct {
 	TodoLocation                *time.Location
 	ShoppingFile                string
 	ShoppingMaxItems            int
-	ShoppingCurrency            string
 	ShoppingAllowInsecureWrites bool
 	ShoppingLocation            *time.Location
 	PublicBaseURL               string
@@ -90,7 +89,6 @@ func Load(getenv func(string) string) (Config, error) {
 		TodoAllowInsecureWrites:     l.boolean("TODO_ALLOW_INSECURE_WRITES", false),
 		TodoLocation:                l.location("TODO_TIMEZONE"),
 		ShoppingMaxItems:            l.lenientInt("SHOPPING_MAX_ITEMS", 1000),
-		ShoppingCurrency:            l.currency("SHOPPING_CURRENCY", "EUR"),
 		ShoppingAllowInsecureWrites: l.boolean("SHOPPING_ALLOW_INSECURE_WRITES", false),
 		PublicBaseURL:               l.getenv("PUBLIC_BASE_URL"),
 		LogLevel:                    l.logLevel("LOG_LEVEL"),
@@ -99,6 +97,9 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.TodoFile = l.str("TODO_FILE", filepath.Join(cfg.DataDir, "todos.json"))
 	cfg.ShoppingFile = l.str("SHOPPING_FILE", filepath.Join(cfg.DataDir, "shopping.json"))
 	cfg.ShoppingLocation = l.locationFallback("SHOPPING_TIMEZONE", cfg.TodoLocation)
+	if strings.TrimSpace(l.getenv("SHOPPING_CURRENCY")) != "" {
+		l.warn("SHOPPING_CURRENCY is ignored; shopping currency is fixed to MXN")
+	}
 	cfg.Warnings = l.warnings
 	if len(l.errs) > 0 {
 		return Config{}, errors.Join(l.errs...)
@@ -208,19 +209,6 @@ func (l *loader) locationFallback(key string, fallback *time.Location) *time.Loc
 		return fallback
 	}
 	return loc
-}
-
-func (l *loader) currency(key, def string) string {
-	raw := strings.TrimSpace(l.getenv(key))
-	if raw == "" {
-		return def
-	}
-	value := strings.ToUpper(raw)
-	if len(value) != 3 || value[0] < 'A' || value[0] > 'Z' || value[1] < 'A' || value[1] > 'Z' || value[2] < 'A' || value[2] > 'Z' {
-		l.warn("invalid %s %q, using %s", key, raw, def)
-		return def
-	}
-	return value
 }
 
 func (l *loader) logLevel(key string) slog.Level {

@@ -85,12 +85,12 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, ln net.L
 		return fmt.Errorf("load todo store: %w", err)
 	}
 	logger.Info("todo store loaded", "file", cfg.TodoFile, "tasks", todoStore.Count())
-	shoppingStore, err := shopping.NewStore(cfg.ShoppingFile, cfg.ShoppingMaxItems, cfg.ShoppingCurrency)
+	shoppingStore, err := shopping.NewStore(cfg.ShoppingFile, cfg.ShoppingMaxItems)
 	if err != nil {
 		_ = ln.Close()
 		return fmt.Errorf("load shopping store: %w", err)
 	}
-	logger.Info("shopping store loaded", "file", cfg.ShoppingFile, "items", shoppingStore.Count(), "currency", shoppingStore.Currency())
+	logger.Info("shopping store loaded", "file", cfg.ShoppingFile, "items", shoppingStore.Count(), "currency", shopping.Currency)
 	logger.Info("cors allowlist", "origins", cfg.CORSOrigins)
 	if !cfg.AuthEnabled() {
 		logger.Warn("API key auth disabled (API_KEYS not set); /v1 endpoints are unauthenticated")

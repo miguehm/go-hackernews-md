@@ -26,7 +26,6 @@ type Store struct {
 	backup    string
 	items     []Item
 	maxItems  int
-	currency  string
 	updatedAt time.Time
 }
 
@@ -38,20 +37,18 @@ func (e *RevisionConflictError) Error() string {
 	return "shopping item revision conflict"
 }
 
-func NewStore(file string, maxItems int, currency string) (*Store, error) {
+func NewStore(file string, maxItems int) (*Store, error) {
 	if file == "" {
 		return nil, errors.New("shopping store file is empty")
 	}
 	if maxItems <= 0 {
 		maxItems = DefaultMaxItems
 	}
-	currency = normalizeCurrency(currency)
 	s := &Store{
 		file:     file,
 		backup:   file + ".bak",
 		items:    []Item{},
 		maxItems: maxItems,
-		currency: currency,
 	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
 		return nil, fmt.Errorf("create shopping data dir: %w", err)
@@ -60,14 +57,6 @@ func NewStore(file string, maxItems int, currency string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
-}
-
-func normalizeCurrency(currency string) string {
-	currency = strings.ToUpper(strings.TrimSpace(currency))
-	if currency == "" {
-		return DefaultCurrency
-	}
-	return currency
 }
 
 func (s *Store) load() error {
@@ -134,7 +123,7 @@ func (s *Store) load() error {
 			return fmt.Errorf("shopping item %s has invalid price_minor: %w", item.ID, err)
 		}
 		item.PriceMinor = price
-		item.Currency = s.currency
+		item.Currency = Currency
 		if item.CreatedAt == "" {
 			item.CreatedAt = nowString()
 		}
@@ -208,12 +197,6 @@ func (s *Store) Count() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return len(s.items)
-}
-
-func (s *Store) Currency() string {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.currency
 }
 
 func (s *Store) MaxItems() int {
@@ -311,7 +294,7 @@ func (s *Store) CreateMany(items []Item) ([]Item, int, int, error) {
 
 func (s *Store) prepareNewLocked(item Item) Item {
 	next := CloneItem(item)
-	next.Currency = s.currency
+	next.Currency = Currency
 	if next.Revision < 1 {
 		next.Revision = 1
 	}
@@ -354,7 +337,7 @@ func (s *Store) UpdateIfRevision(id string, expected []int, force bool, mutate f
 		return Item{}, err
 	}
 	next.ID = id
-	next.Currency = s.currency
+	next.Currency = Currency
 	next.Revision = current.Revision + 1
 	previousUpdatedAt := s.updatedAt
 	now := s.touchLocked()

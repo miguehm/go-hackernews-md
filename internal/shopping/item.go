@@ -17,7 +17,7 @@ const (
 	MaxQuantity       = 9999
 	MaxPriceMinor     = 100000000
 	MaxUnitLength     = 16
-	DefaultCurrency   = "EUR"
+	Currency          = "MXN"
 	QuantityScale     = 1000
 	quantityTolerance = 1e-6
 )
@@ -26,12 +26,11 @@ var (
 	ErrNotFound  = errors.New("shopping item not found")
 	ErrItemLimit = errors.New("shopping item limit reached")
 
-	unitPattern     = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
-	currencyPattern = regexp.MustCompile(`^[A-Z]{3}$`)
+	unitPattern = regexp.MustCompile(`^[a-z0-9]{1,16}$`)
 )
 
-// Item is one entry of the shopping list. Currency is server-owned: the store
-// overwrites it on load so changing SHOPPING_CURRENCY never leaves stale data.
+// Item is one entry of the shopping list. Currency is fixed to MXN and owned by
+// the store.
 type Item struct {
 	ID          string   `json:"id"`
 	Title       string   `json:"title"`
@@ -161,10 +160,6 @@ func NormalizePriceMinor(value *int64) (*int64, error) {
 	}
 	price := *value
 	return &price, nil
-}
-
-func ValidCurrency(value string) bool {
-	return currencyPattern.MatchString(value)
 }
 
 // DueDateOf exposes a stored deadline as a comparable ISO date string.

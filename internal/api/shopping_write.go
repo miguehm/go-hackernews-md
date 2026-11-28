@@ -148,7 +148,7 @@ func (h *ShoppingHandler) buildCreateItem(req createShoppingItemRequest, now str
 		Quantity:   quantity,
 		Unit:       unit,
 		PriceMinor: price,
-		Currency:   h.shoppingCurrency(),
+		Currency:   shopping.Currency,
 		Purchased:  req.Purchased,
 		CreatedAt:  now,
 		UpdatedAt:  now,

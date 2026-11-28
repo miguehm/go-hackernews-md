@@ -33,7 +33,6 @@ func TestLoadDefaults(t *testing.T) {
 		TodoLocation:     time.UTC,
 		ShoppingFile:     filepath.Join("./data", "shopping.json"),
 		ShoppingMaxItems: 1000,
-		ShoppingCurrency: "EUR",
 		ShoppingLocation: time.UTC,
 		LogLevel:         slog.LevelInfo,
 		LogFormat:        "json",
@@ -62,7 +61,6 @@ func TestLoadOverrides(t *testing.T) {
 		"TODO_ALLOW_INSECURE_WRITES":     "on",
 		"TODO_TIMEZONE":                  "America/Mexico_City",
 		"SHOPPING_MAX_ITEMS":             "75",
-		"SHOPPING_CURRENCY":              "usd",
 		"SHOPPING_ALLOW_INSECURE_WRITES": "yes",
 		"SHOPPING_TIMEZONE":              "Europe/Madrid",
 		"PUBLIC_BASE_URL":                "https://hnmd.example",
@@ -84,8 +82,8 @@ func TestLoadOverrides(t *testing.T) {
 	if cfg.TodoFile != filepath.Join("/data", "todos.json") || cfg.TodoLocation.String() != "America/Mexico_City" {
 		t.Fatalf("todo fields = %q, %v", cfg.TodoFile, cfg.TodoLocation)
 	}
-	if cfg.ShoppingFile != filepath.Join("/data", "shopping.json") || cfg.ShoppingMaxItems != 75 || cfg.ShoppingCurrency != "USD" || !cfg.ShoppingAllowInsecureWrites || cfg.ShoppingLocation.String() != "Europe/Madrid" {
-		t.Fatalf("shopping fields = %q, %d, %q, %v, %v", cfg.ShoppingFile, cfg.ShoppingMaxItems, cfg.ShoppingCurrency, cfg.ShoppingAllowInsecureWrites, cfg.ShoppingLocation)
+	if cfg.ShoppingFile != filepath.Join("/data", "shopping.json") || cfg.ShoppingMaxItems != 75 || !cfg.ShoppingAllowInsecureWrites || cfg.ShoppingLocation.String() != "Europe/Madrid" {
+		t.Fatalf("shopping fields = %q, %d, %v, %v", cfg.ShoppingFile, cfg.ShoppingMaxItems, cfg.ShoppingAllowInsecureWrites, cfg.ShoppingLocation)
 	}
 	if cfg.LogLevel != slog.LevelDebug || cfg.LogFormat != "text" || len(cfg.Warnings) != 0 {
 		t.Fatalf("log fields = %v %q, warnings %v", cfg.LogLevel, cfg.LogFormat, cfg.Warnings)
@@ -133,17 +131,26 @@ func TestShoppingLenientFallbacks(t *testing.T) {
 	cfg, err := Load(envFrom(map[string]string{
 		"TODO_TIMEZONE":      "America/Mexico_City",
 		"SHOPPING_TIMEZONE":  "Mars/Base",
-		"SHOPPING_CURRENCY":  "euro",
 		"SHOPPING_MAX_ITEMS": "lots",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.ShoppingLocation.String() != "America/Mexico_City" || cfg.ShoppingCurrency != "EUR" || cfg.ShoppingMaxItems != 1000 {
-		t.Fatalf("shopping fallbacks = %v, %q, %d", cfg.ShoppingLocation, cfg.ShoppingCurrency, cfg.ShoppingMaxItems)
+	if cfg.ShoppingLocation.String() != "America/Mexico_City" || cfg.ShoppingMaxItems != 1000 {
+		t.Fatalf("shopping fallbacks = %v, %d", cfg.ShoppingLocation, cfg.ShoppingMaxItems)
 	}
-	if len(cfg.Warnings) != 3 {
-		t.Fatalf("warnings = %v, want 3", cfg.Warnings)
+	if len(cfg.Warnings) != 2 {
+		t.Fatalf("warnings = %v, want 2", cfg.Warnings)
+	}
+}
+
+func TestShoppingCurrencyIgnored(t *testing.T) {
+	cfg, err := Load(envFrom(map[string]string{"SHOPPING_CURRENCY": "EUR"}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "fixed to MXN") {
+		t.Fatalf("warnings = %v", cfg.Warnings)
 	}
 }
 

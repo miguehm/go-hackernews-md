@@ -15,7 +15,7 @@ func testItem(id, title string, tags ...string) Item {
 		Title:     title,
 		Tags:      tags,
 		Quantity:  1,
-		Currency:  "EUR",
+		Currency:  "MXN",
 		CreatedAt: "2026-11-28T09:00:00Z",
 		UpdatedAt: "2026-11-28T09:00:00Z",
 		Revision:  1,
@@ -154,7 +154,7 @@ func TestTagCountsAndTotals(t *testing.T) {
 		t.Fatalf("counts = %+v", counts)
 	}
 
-	totals := ComputeTotals(items, "EUR")
+	totals := ComputeTotals(items)
 	if totals.OpenMinor != 360 || totals.PurchasedMinor != 50 || totals.TotalMinor != 410 || totals.UnpricedOpen != 0 {
 		t.Fatalf("totals = %+v", totals)
 	}

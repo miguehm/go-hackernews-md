@@ -208,11 +208,8 @@ func ComputeTagCountsWith(items []Item, options CountOptions) ([]TagCount, Count
 	return out, ComputeCountsWith(items, options), untagged
 }
 
-func ComputeTotals(items []Item, currency string) Totals {
-	if currency == "" {
-		currency = DefaultCurrency
-	}
-	out := Totals{Currency: currency}
+func ComputeTotals(items []Item) Totals {
+	out := Totals{Currency: Currency}
 	for _, item := range items {
 		if item.Purchased {
 			if item.PriceMinor != nil {
