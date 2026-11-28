@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- `GET /v1/todos/tags` now returns `"tags": []` instead of `"tags": null` when there are no tags (empty store, all tasks untagged, or `offset` past the end), matching `TodoTagsResponse`.
+- Task `text` (300) and `title` (200) limits are now counted in characters (Unicode code points), not bytes, matching the OpenAPI `maxLength` contract. Accented text and emoji are no longer rejected early.
+- Added contract-test cases for empty task lists so `null` arrays are caught by schema validation.
+
 ## 1.7.0 — 2026-11-27
 
 Hardening release: security, observability, tooling and two contract bugs. No endpoint was removed or renamed.
