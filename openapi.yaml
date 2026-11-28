@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: hnmd API — KindleHome (file-based)
-  version: 1.7.0
+  version: 1.8.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -16,9 +16,9 @@ info:
 
     Política recomendada para clientes 1.5:
     - Descarga on-demand al abrir un ítem; nunca descarga masiva en el refresco.
-    - Puede revalidar `/top`, `/articles/{itemId}.md`, `/todos` y
-      `/todos/tags` con `If-None-Match`. Un `304 Not Modified` conserva la
-      copia local y no descarga el cuerpo.
+    - Puede revalidar `/top`, `/articles/{itemId}.md`, `/todos`,
+      `/todos/tags`, `/shopping` y `/shopping/tags` con `If-None-Match`. Un
+      `304 Not Modified` conserva la copia local y no descarga el cuerpo.
     - Los `ETag` son débiles (`W/"..."`); `Last-Modified` es informativo y en
       los índices de tareas corresponde a la última modificación del store.
     - Se acepta `Accept-Encoding: gzip`; la respuesta comprimida conserva el
@@ -38,15 +38,17 @@ info:
     - Límites: índice ≤ 128 KiB, artículo ≤ 512 KiB. Respuestas mayores se
       descartan como `too_large`.
 
-    Paginación: `/top`, `/todos` y `/todos/tags` aceptan `offset` y `limit` y
-    devuelven `offset`, `limit`, `returned_count`, `truncated`, `has_more` y
-    `next_offset`. `truncated` indica recorte por tamaño o por la cola; para
-    avanzar usa `next_offset` mientras `has_more` sea true.
+    Paginación: `/top`, `/todos`, `/todos/tags`, `/shopping` y
+    `/shopping/tags` aceptan `offset` y `limit` y devuelven `offset`, `limit`,
+    `returned_count`, `truncated`, `has_more` y `next_offset`. `truncated`
+    indica recorte por tamaño o por la cola; para avanzar usa `next_offset`
+    mientras `has_more` sea true.
 
-    Condicionales de escritura: `PATCH` y `DELETE` sobre tareas exigen
-    `If-Match` con la revisión actual (`"2"` o `W/"2"`) o `*`. Sin cabecera se
-    devuelve `428 precondition_required`; con revisión obsoleta,
-    `412 revision_conflict` y `current_revision`.
+    Condicionales de escritura: `PATCH` y `DELETE` sobre tareas e ítems de
+    compra exigen `If-Match` con la revisión actual (`"2"` o `W/"2"`) o `*`.
+    Sin cabecera se devuelve `428 precondition_required`; con revisión
+    obsoleta, `412 revision_conflict` y `current_revision`. Las operaciones
+    masivas de compras son la excepción: son idempotentes y no usan `If-Match`.
 
     Convenciones: UTF-8, fin de línea `\n`, `id` estable y reutilizable solo
     para el MISMO contenido (el cliente mapea `id` → nombre de archivo local).
@@ -72,6 +74,27 @@ info:
     - Escrituras (`POST/PATCH/DELETE`) requieren API key cuando `API_KEYS`
       está configurado. Si la auth está deshabilitada, devuelven 403 salvo
       `TODO_ALLOW_INSECURE_WRITES=true`.
+
+    Módulo de compras (`/shopping`):
+    - Lista de compras futuras. Cada ítem tiene título, hasta 10 tags (el
+      primero agrupa por pasillo), `quantity`/`unit`, `price_minor` en la
+      unidad mínima de la moneda del servidor y `due_date` opcional.
+    - `purchased` sustituye a `done`; `purchased_at` registra el momento.
+    - `GET /shopping` devuelve JSON; `GET /shopping.md` devuelve Markdown
+      agrupado por tag primario, con cantidades, precios y total estimado.
+    - `totals` suma solo los ítems con precio; `unpriced_open` indica cuántos
+      pendientes no tienen precio. La moneda se configura con
+      `SHOPPING_CURRENCY` (default `EUR`).
+    - Los pendientes se ordenan por tag primario y, dentro de cada tag, por
+      fecha límite ascendente; los comprados van al final por `purchased_at`
+      descendente.
+    - Escrituras masivas: `POST /shopping/items/bulk` (≤100 altas),
+      `PATCH /shopping/items/bulk` (marcar ≤200 como comprados) y
+      `DELETE /shopping/purchased` (vaciar comprados). Cada ítem modificado
+      incrementa su `revision`.
+    - Las escrituras individuales requieren API key cuando `API_KEYS` está
+      configurado. Si la auth está deshabilitada, devuelven 403 salvo
+      `SHOPPING_ALLOW_INSECURE_WRITES=true`.
 servers:
   - url: https://hnmd.miguehm.com/v1
     description: Producción (el plugin usa `hnmd_base_url` = esta URL, con /v1)
@@ -92,6 +115,12 @@ tags:
     description: Markdown de tareas para KindleHome/KOReader
   - name: todo-index
     description: Índice de tareas compatible con KindleHome
+  - name: shopping
+    description: CRUD y consulta de la lista de compras
+  - name: shopping-content
+    description: Markdown de compras para KindleHome/KOReader
+  - name: shopping-index
+    description: Índice de compras compatible con KindleHome
 
 paths:
   /status:
@@ -101,7 +130,8 @@ paths:
       summary: Estado operativo del servidor
       description: |
         Indica si hay snapshot listo, versión, auth activa, hora del servidor y
-        número de tareas. Protegido por bearer si `API_KEYS` está configurado.
+        número de tareas y de ítems de compra. Protegido por bearer si
+        `API_KEYS` está configurado.
         No devuelve `ETag`; usar `Cache-Control: no-store`.
       responses:
         '200':
@@ -118,13 +148,14 @@ paths:
                 ready:
                   value:
                     schema_version: 1
-                    version: 1.5.0
+                    version: 1.8.0
                     auth_enabled: true
                     ready: true
                     snapshot_generated_at: '2026-11-22T14:00:00Z'
                     next_refresh_at: '2026-11-22T14:30:00Z'
                     refresh_interval_seconds: 1800
                     todo_count: 10
+                    shopping_item_count: 7
                     server_time: '2026-11-22T14:10:00Z'
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -889,13 +920,720 @@ paths:
           $ref: '#/components/responses/PreconditionRequired'
         default:
           $ref: '#/components/responses/Error'
+  /shopping:
+    get:
+      tags: [shopping]
+      operationId: listShoppingItems
+      summary: Índice JSON de la lista de compras
+      description: |
+        Devuelve los ítems filtrados por `tag`, `status` y `tz`, paginados con
+        `offset`/`limit`. `counts`, `totals` y `tags` son globales; `items` es
+        la página filtrada. Los pendientes se agrupan por tag primario y,
+        dentro de cada tag, por fecha límite ascendente (sin fecha al final);
+        los comprados van al final por `purchased_at` descendente.
+      parameters:
+        - $ref: '#/components/parameters/TagQuery'
+        - $ref: '#/components/parameters/ShoppingStatusQuery'
+        - $ref: '#/components/parameters/DueDaysQuery'
+        - $ref: '#/components/parameters/TimezoneQuery'
+        - $ref: '#/components/parameters/IfNoneMatch'
+        - $ref: '#/components/parameters/OffsetQuery'
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+          description: Máximo de ítems en `items`.
+      responses:
+        '200':
+          description: Índice obtenido
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Last-Modified:
+              $ref: '#/components/headers/LastModified'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingIndexResponse'
+              examples:
+                open:
+                  value:
+                    schema_version: 1
+                    generated_at: '2026-11-28T10:00:00Z'
+                    filter:
+                      tag: null
+                      status: open
+                      due_days: 3
+                    counts:
+                      open: 5
+                      purchased: 2
+                      total: 7
+                      due_soon: 1
+                      overdue: 0
+                    totals:
+                      currency: EUR
+                      open_minor: 1840
+                      purchased_minor: 110
+                      total_minor: 1950
+                      unpriced_open: 2
+                    tags:
+                      - tag: frescos
+                        open: 2
+                        purchased: 0
+                        total: 2
+                        due_soon: 1
+                        overdue: 0
+                      - tag: limpieza
+                        open: 1
+                        purchased: 0
+                        total: 1
+                        due_soon: 0
+                        overdue: 0
+                    offset: 0
+                    limit: 100
+                    returned_count: 5
+                    truncated: false
+                    has_more: false
+                    next_offset: null
+                    items:
+                      - id: c1d2e3f4a5b6c7d8
+                        title: Patatas
+                        tags: [frescos]
+                        details: 'Las de bolsa de 2 kg'
+                        due_date: '2026-11-30'
+                        quantity: 2
+                        unit: kg
+                        price_minor: 240
+                        currency: EUR
+                        purchased: false
+                        created_at: '2026-11-28T09:00:00Z'
+                        updated_at: '2026-11-28T09:00:00Z'
+                        purchased_at: null
+                        revision: 1
+        '304':
+          $ref: '#/components/responses/NotModified'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping.md:
+    get:
+      tags: [shopping-content]
+      operationId: downloadShoppingMarkdown
+      summary: Lista de compras en Markdown
+      description: |
+        Markdown para KindleHome/KOReader. Es mutable: el cliente debe
+        re-descargarlo en cada refresco. Agrupa por tag primario, muestra
+        cantidad/unidad, precio y fecha límite, y añade una sección de
+        comprados cuando `status` no es `open`.
+      parameters:
+        - $ref: '#/components/parameters/TagQuery'
+        - $ref: '#/components/parameters/ShoppingStatusQuery'
+        - $ref: '#/components/parameters/DueDaysQuery'
+        - $ref: '#/components/parameters/TimezoneQuery'
+      responses:
+        '200':
+          $ref: '#/components/responses/ShoppingMarkdown'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+    head:
+      tags: [shopping-content]
+      operationId: headShoppingMarkdown
+      summary: Consulta disponibilidad y tamaño sin descargar el cuerpo
+      parameters:
+        - $ref: '#/components/parameters/TagQuery'
+        - $ref: '#/components/parameters/ShoppingStatusQuery'
+        - $ref: '#/components/parameters/DueDaysQuery'
+        - $ref: '#/components/parameters/TimezoneQuery'
+      responses:
+        '200':
+          $ref: '#/components/responses/ShoppingMarkdownHead'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping/tags:
+    get:
+      tags: [shopping]
+      operationId: listShoppingTags
+      summary: Tags y contadores globales de compras
+      description: |
+        Contadores globales paginados. `counts`, `totals` y `untagged` son
+        globales; `tags` es la página solicitada. Usar `offset`/`limit` y
+        `next_offset` para recorrer todos los tags.
+      parameters:
+        - $ref: '#/components/parameters/DueDaysQuery'
+        - $ref: '#/components/parameters/TimezoneQuery'
+        - $ref: '#/components/parameters/IfNoneMatch'
+        - $ref: '#/components/parameters/OffsetQuery'
+        - in: query
+          name: limit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 100
+          description: Máximo de tags en `tags`.
+      responses:
+        '200':
+          description: Tags obtenidos
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Last-Modified:
+              $ref: '#/components/headers/LastModified'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingTagsResponse'
+              examples:
+                default:
+                  value:
+                    schema_version: 1
+                    generated_at: '2026-11-28T10:00:00Z'
+                    counts:
+                      open: 5
+                      purchased: 2
+                      total: 7
+                      due_soon: 1
+                      overdue: 0
+                    totals:
+                      currency: EUR
+                      open_minor: 1840
+                      purchased_minor: 110
+                      total_minor: 1950
+                      unpriced_open: 2
+                    tags:
+                      - tag: frescos
+                        open: 2
+                        purchased: 0
+                        total: 2
+                        due_soon: 1
+                        overdue: 0
+                      - tag: limpieza
+                        open: 1
+                        purchased: 0
+                        total: 1
+                        due_soon: 0
+                        overdue: 0
+                    untagged:
+                      open: 1
+                      purchased: 0
+                      total: 1
+                      due_soon: 0
+                      overdue: 0
+                    offset: 0
+                    limit: 100
+                    returned_count: 2
+                    truncated: false
+                    has_more: false
+                    next_offset: null
+        '304':
+          $ref: '#/components/responses/NotModified'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping/tags/{tag}.md:
+    parameters:
+      - $ref: '#/components/parameters/TagPath'
+    get:
+      tags: [shopping-content]
+      operationId: downloadShoppingTagMarkdown
+      summary: Markdown de compras filtrado por tag
+      description: |
+        Lista plana de ítems que contienen el tag. No agrupa por tag primario.
+        Si el tag no existe, devuelve 200 con un listado vacío.
+      parameters:
+        - $ref: '#/components/parameters/ShoppingStatusQuery'
+        - $ref: '#/components/parameters/DueDaysQuery'
+        - $ref: '#/components/parameters/TimezoneQuery'
+      responses:
+        '200':
+          $ref: '#/components/responses/ShoppingTagMarkdown'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+    head:
+      tags: [shopping-content]
+      operationId: headShoppingTagMarkdown
+      summary: Consulta disponibilidad y tamaño sin descargar el cuerpo
+      parameters:
+        - $ref: '#/components/parameters/ShoppingStatusQuery'
+        - $ref: '#/components/parameters/DueDaysQuery'
+        - $ref: '#/components/parameters/TimezoneQuery'
+      responses:
+        '200':
+          $ref: '#/components/responses/ShoppingTagMarkdownHead'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping/top:
+    get:
+      tags: [shopping-index]
+      operationId: getShoppingTopIndex
+      summary: Índice de compras compatible con KindleHome
+      description: |
+        Mismo esquema que `GET /top`. Los ítems tienen `type: "shopping"`.
+        Incluye un ítem "Compra"; con `tags=true`, añade un ítem por tag con
+        ítems pendientes. `hn_url` es absoluto; `content_url` es relativo a
+        `servers[0].url`.
+      parameters:
+        - $ref: '#/components/parameters/TopTagsQuery'
+        - $ref: '#/components/parameters/TimezoneQuery'
+      responses:
+        '200':
+          description: Índice obtenido
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HnIndexResponse'
+              examples:
+                default:
+                  value:
+                    schema_version: 1
+                    generated_at: '2026-11-28T10:00:00Z'
+                    next_refresh_at: null
+                    refresh_interval_seconds: null
+                    returned_count: 2
+                    truncated: false
+                    items:
+                      - id: shopping
+                        rank: 1
+                        type: shopping
+                        title: 'Compra (5 pendientes)'
+                        hn_url: 'https://hnmd.miguehm.com/v1/shopping.md'
+                        url: null
+                        by: null
+                        score: null
+                        descendants: null
+                        published_at: null
+                        domain: null
+                        content_status: ok
+                        content_error: null
+                        content_url: '/v1/shopping.md'
+                        content_type: 'text/markdown; charset=utf-8'
+                        suggested_filename: 'shopping.md'
+                        content_length: 1600
+                        updated_at: '2026-11-28T10:00:00Z'
+                      - id: shopping-tag-frescos
+                        rank: 2
+                        type: shopping
+                        title: '#frescos (2 pendientes)'
+                        hn_url: 'https://hnmd.miguehm.com/v1/shopping/tags/frescos.md'
+                        url: null
+                        by: null
+                        score: null
+                        descendants: null
+                        published_at: null
+                        domain: null
+                        content_status: ok
+                        content_error: null
+                        content_url: '/v1/shopping/tags/frescos.md'
+                        content_type: 'text/markdown; charset=utf-8'
+                        suggested_filename: 'shopping-frescos.md'
+                        content_length: 512
+                        updated_at: '2026-11-28T10:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping/items:
+    post:
+      tags: [shopping]
+      operationId: createShoppingItem
+      summary: Crear ítem de compra
+      description: |
+        `text` es el texto introducido, con hashtags opcionales. El servidor
+        extrae los hashtags, los normaliza a minúsculas y los elimina del
+        título. `tags` añade tags explícitos. Resultado: tags parseados +
+        explícitos, sin duplicados, máximo 10.
+        `quantity` por defecto es 1; `unit` ausente significa unidades.
+        `price_minor` es el total estimado de la línea.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateShoppingItemRequest'
+            examples:
+              basic:
+                value:
+                  text: 'Leche entera #frescos #urgente'
+                  quantity: 1
+                  unit: l
+                  price_minor: 120
+      responses:
+        '200':
+          description: Ya existía un ítem con el `id` enviado; se devuelve sin cambios
+          headers:
+            Location:
+              description: URL relativa del ítem existente.
+              schema:
+                type: string
+                example: '/v1/shopping/items/c1d2e3f4a5b6c7d8'
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingItem'
+        '201':
+          description: Ítem creado
+          headers:
+            Location:
+              description: URL relativa del ítem creado.
+              schema:
+                type: string
+                example: '/v1/shopping/items/c1d2e3f4a5b6c7d8'
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingItem'
+              examples:
+                created:
+                  value:
+                    id: c1d2e3f4a5b6c7d8
+                    title: Leche entera
+                    tags: [frescos, urgente]
+                    quantity: 1
+                    unit: l
+                    price_minor: 120
+                    currency: EUR
+                    purchased: false
+                    created_at: '2026-11-28T10:00:00Z'
+                    updated_at: '2026-11-28T10:00:00Z'
+                    purchased_at: null
+                    revision: 1
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ShoppingForbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping/items/bulk:
+    post:
+      tags: [shopping]
+      operationId: createShoppingItemsBulk
+      summary: Crear hasta 100 ítems de compra
+      description: |
+        Validación atómica: si un ítem es inválido no se crea ninguno y se
+        devuelve 400 con `field` como `items[N].<campo>`. Los `id` repetidos
+        dentro del lote también son 400. La idempotencia es por ítem: los que
+        ya existían se devuelven sin cambios y se cuentan en `existing_count`.
+        El orden de `items` en la respuesta es el mismo que en la petición.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateShoppingItemsBulkRequest'
+            examples:
+              semanal:
+                value:
+                  items:
+                    - text: 'Leche entera #frescos'
+                      quantity: 2
+                      unit: l
+                      price_minor: 240
+                    - text: 'Detergente #limpieza'
+                      quantity: 1
+                      unit: pack
+                      price_minor: 899
+      responses:
+        '200':
+          description: Lote procesado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateShoppingItemsBulkResponse'
+              examples:
+                default:
+                  value:
+                    created_count: 2
+                    existing_count: 0
+                    items:
+                      - id: c1d2e3f4a5b6c7d8
+                        title: Leche entera
+                        tags: [frescos]
+                        quantity: 2
+                        unit: l
+                        price_minor: 240
+                        currency: EUR
+                        purchased: false
+                        created_at: '2026-11-28T10:00:00Z'
+                        updated_at: '2026-11-28T10:00:00Z'
+                        purchased_at: null
+                        revision: 1
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ShoppingForbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      tags: [shopping]
+      operationId: updateShoppingItemsBulk
+      summary: Marcar hasta 200 ítems como comprados
+      description: |
+        Operación idempotente para el final de la compra. Solo modifica
+        `purchased`; no acepta otros campos. Los ítems que ya tenían ese valor
+        se devuelven en `unchanged` y no incrementan `revision`. Los `id`
+        inexistentes se devuelven en `not_found` (no es un 404). No usa
+        `If-Match`: es una excepción documentada para operaciones masivas.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateShoppingItemsBulkRequest'
+            examples:
+              check:
+                value:
+                  ids: [c1d2e3f4a5b6c7d8, d2e3f4a5b6c7d8e9]
+                  purchased: true
+      responses:
+        '200':
+          description: Lote procesado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateShoppingItemsBulkResponse'
+              examples:
+                default:
+                  value:
+                    updated: [c1d2e3f4a5b6c7d8]
+                    unchanged: [d2e3f4a5b6c7d8e9]
+                    not_found: []
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ShoppingForbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping/items/{id}:
+    parameters:
+      - $ref: '#/components/parameters/ShoppingItemId'
+    get:
+      tags: [shopping]
+      operationId: getShoppingItem
+      summary: Obtener ítem de compra
+      responses:
+        '200':
+          description: Ítem obtenido
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Last-Modified:
+              $ref: '#/components/headers/LastModified'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingItem'
+              examples:
+                item:
+                  value:
+                    id: c1d2e3f4a5b6c7d8
+                    title: Leche entera
+                    tags: [frescos]
+                    quantity: 2
+                    unit: l
+                    price_minor: 240
+                    currency: EUR
+                    purchased: false
+                    created_at: '2026-11-28T09:00:00Z'
+                    updated_at: '2026-11-28T09:00:00Z'
+                    purchased_at: null
+                    revision: 1
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/ShoppingNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      tags: [shopping]
+      operationId: updateShoppingItem
+      summary: Actualizar ítem de compra
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      description: |
+        Al menos un campo. Si `text` está presente, actualiza el título; sus
+        hashtags no reemplazan los tags existentes. Si `tags` está ausente,
+        los tags actuales se conservan y los hashtags nuevos de `text` se
+        fusionan con ellos. Si `tags` está presente, reemplaza la lista,
+        incluso con `[]`. Si `details` está presente, reemplaza la nota.
+        `quantity` reemplaza la cantidad; `unit` con `null` o `""` la borra;
+        `price_minor` con `null` borra el precio; `due_date` con `null` o `""`
+        borra la fecha. Si `purchased` está presente, cambia el estado y
+        `purchased_at`.
+
+        Requiere `If-Match` con la revisión actual o `*`. Sin cabecera:
+        `428 precondition_required`; con revisión obsoleta:
+        `412 revision_conflict` con `current_revision`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateShoppingItemRequest'
+            examples:
+              bought:
+                value:
+                  purchased: true
+              change_quantity:
+                value:
+                  quantity: 3
+                  unit: kg
+      responses:
+        '200':
+          description: Ítem actualizado
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Last-Modified:
+              $ref: '#/components/headers/LastModified'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShoppingItem'
+              examples:
+                updated:
+                  value:
+                    id: c1d2e3f4a5b6c7d8
+                    title: Leche entera
+                    tags: [frescos]
+                    quantity: 2
+                    unit: l
+                    price_minor: 240
+                    currency: EUR
+                    purchased: true
+                    created_at: '2026-11-28T09:00:00Z'
+                    updated_at: '2026-11-28T11:00:00Z'
+                    purchased_at: '2026-11-28T11:00:00Z'
+                    revision: 2
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ShoppingForbidden'
+        '404':
+          $ref: '#/components/responses/ShoppingNotFound'
+        '412':
+          $ref: '#/components/responses/ShoppingRevisionConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '428':
+          $ref: '#/components/responses/ShoppingPreconditionRequired'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [shopping]
+      operationId: deleteShoppingItem
+      summary: Borrar ítem de compra
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      description: |
+        Requiere `If-Match` con la revisión actual o `*`. Devuelve `204`
+        aunque el ítem ya no exista. Sin cabecera:
+        `428 precondition_required`; con revisión obsoleta:
+        `412 revision_conflict` con `current_revision`.
+      responses:
+        '204':
+          description: Ítem borrado o ya inexistente
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ShoppingForbidden'
+        '412':
+          $ref: '#/components/responses/ShoppingRevisionConflict'
+        '428':
+          $ref: '#/components/responses/ShoppingPreconditionRequired'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /shopping/purchased:
+    delete:
+      tags: [shopping]
+      operationId: clearPurchasedShoppingItems
+      summary: Vaciar ítems comprados
+      description: |
+        Borra todos los ítems con `purchased: true`, o solo los comprados
+        antes de `before` (00:00 UTC). Es idempotente y no usa `If-Match`.
+      parameters:
+        - $ref: '#/components/parameters/PurchasedBeforeQuery'
+      responses:
+        '200':
+          description: Ítems borrados
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClearPurchasedResponse'
+              examples:
+                default:
+                  value:
+                    deleted_count: 2
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/ShoppingForbidden'
+        default:
+          $ref: '#/components/responses/Error'
 
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
-      description: 'Authorization: Bearer <hnmd_api_key> (aplica a /status, /top, /articles/{id}.md y /todos*)'
+      description: 'Authorization: Bearer <hnmd_api_key> (aplica a /status, /top, /articles/{id}.md, /todos* y /shopping*)'
 
   parameters:
     ItemId:
@@ -927,8 +1665,8 @@ components:
         example: Europe/Madrid
       description: |
         Zona IANA para calcular `overdue`, `due_soon`, contadores y orden.
-        Ausente o vacío usa `TODO_TIMEZONE` (default `UTC`). Inválida → 400
-        con `field: tz`.
+        Ausente o vacío usa `TODO_TIMEZONE`/`SHOPPING_TIMEZONE` (default
+        `UTC`). Inválida → 400 con `field: tz`.
     IfNoneMatch:
       in: header
       name: If-None-Match
@@ -945,8 +1683,9 @@ components:
         type: string
         example: '"2"'
       description: |
-        Revisión esperada de la tarea: `"N"`, `W/"N"`, lista separada por comas
-        o `*`. Obligatoria en PATCH/DELETE.
+        Revisión esperada de la tarea o del ítem de compra: `"N"`, `W/"N"`,
+        lista separada por comas o `*`. Obligatoria en PATCH/DELETE
+        individuales; las operaciones masivas no la usan.
     TagQuery:
       in: query
       name: tag
@@ -954,7 +1693,7 @@ components:
       schema:
         type: string
         pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
-      description: Filtra tareas que contienen este tag. Coincidencia exacta.
+      description: Filtra tareas o ítems de compra que contienen este tag. Coincidencia exacta.
     StatusQuery:
       in: query
       name: status
@@ -1002,14 +1741,46 @@ components:
       schema:
         type: boolean
         default: false
-      description: Si es true, añade un ítem por tag con tareas abiertas.
+      description: Si es true, añade un ítem por tag con tareas o compras abiertas.
+    ShoppingStatusQuery:
+      in: query
+      name: status
+      required: false
+      schema:
+        type: string
+        enum: [open, purchased, all, due_soon, overdue]
+        default: open
+      description: |
+        Estado a incluir. `due_soon` (fecha entre hoy y hoy + `due_days`) y
+        `overdue` (fecha anterior a hoy) solo incluyen ítems pendientes.
+        `all` incluye pendientes y comprados.
+    ShoppingItemId:
+      in: path
+      name: id
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+      description: ID estable del ítem de compra.
+    PurchasedBeforeQuery:
+      in: query
+      name: before
+      required: false
+      schema:
+        type: string
+        format: date
+        pattern: '^\d{4}-\d{2}-\d{2}$'
+      description: |
+        Borra solo los comprados con `purchased_at` anterior a esta fecha
+        (00:00 UTC). Ausente = todos los comprados.
 
   headers:
     ETag:
       description: |
-        En `/top`, artículos, `/todos` y `/todos/tags` es débil y sirve para
-        `If-None-Match`. En tareas refleja `revision` y debe enviarse como
-        `If-Match` en PATCH/DELETE.
+        En `/top`, artículos, `/todos`, `/todos/tags`, `/shopping` y
+        `/shopping/tags` es débil y sirve para `If-None-Match`. En tareas e
+        ítems de compra refleja `revision` y debe enviarse como `If-Match` en
+        PATCH/DELETE individuales.
       schema:
         type: string
     LastModified:
@@ -1279,6 +2050,180 @@ components:
           $ref: '#/components/headers/LastModified'
         Cache-Control:
           $ref: '#/components/headers/CacheControl'
+    ShoppingNotFound:
+      description: Ítem de compra no encontrado
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            not_found:
+              value:
+                error: not_found
+                message: Shopping item not found
+                shopping_item_id: c1d2e3f4a5b6c7d8
+    ShoppingPreconditionRequired:
+      description: Falta `If-Match` en una escritura de ítem de compra.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            required:
+              value:
+                error: precondition_required
+                message: If-Match header is required for shopping item writes
+                field: if_match
+    ShoppingRevisionConflict:
+      description: La revisión enviada no coincide con la actual.
+      headers:
+        ETag:
+          description: ETag fuerte de la revisión actual.
+          schema: { type: string, example: '"3"' }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            conflict:
+              value:
+                error: revision_conflict
+                message: shopping item revision does not match
+                current_revision: 3
+    ShoppingForbidden:
+      description: Escrituras de compras deshabilitadas
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            forbidden:
+              value:
+                error: forbidden
+                message: Writes require API_KEYS or SHOPPING_ALLOW_INSECURE_WRITES=true
+    ShoppingMarkdown:
+      description: Markdown generado
+      headers:
+        Content-Type:
+          description: Debe ser text/markdown con charset utf-8.
+          schema:
+            type: string
+            example: 'text/markdown; charset=utf-8'
+        Content-Length:
+          $ref: '#/components/headers/ContentLength'
+        Content-Disposition:
+          description: Pista de nombre de archivo.
+          schema:
+            type: string
+            example: 'inline; filename="shopping.md"'
+        ETag:
+          $ref: '#/components/headers/ETag'
+        Last-Modified:
+          $ref: '#/components/headers/LastModified'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        text/markdown:
+          schema:
+            type: string
+            format: binary
+          examples:
+            default:
+              summary: Lista agrupada por pasillo
+              value: |
+                # Compra
+
+                > 5 pendientes · 2 comprados · ~18,40 € · 2 sin precio · 2026-11-28 10:00
+
+                ## #frescos
+                - [ ] 2 kg Patatas
+                - [ ] 1 Leche entera #urgente — 1,20 € (vence 2026-11-30)
+                  Llamar antes de ir
+
+                ## #limpieza
+                - [ ] 1 pack Detergente — 8,99 €
+
+                ## Sin etiqueta
+                - [ ] 1 Pilas AAA
+
+                ## Comprados
+                - [x] 1 Bote tomate frito — 1,10 €
+    ShoppingTagMarkdown:
+      description: Markdown filtrado por tag
+      headers:
+        Content-Type:
+          description: Debe ser text/markdown con charset utf-8.
+          schema:
+            type: string
+            example: 'text/markdown; charset=utf-8'
+        Content-Length:
+          $ref: '#/components/headers/ContentLength'
+        Content-Disposition:
+          description: Pista de nombre de archivo para la vista por tag.
+          schema:
+            type: string
+            example: 'inline; filename="shopping-frescos.md"'
+        ETag:
+          $ref: '#/components/headers/ETag'
+        Last-Modified:
+          $ref: '#/components/headers/LastModified'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+      content:
+        text/markdown:
+          schema:
+            type: string
+            format: binary
+          examples:
+            default:
+              summary: Listado filtrado
+              value: |
+                # Compra — #frescos
+
+                > 2 pendientes · 0 comprados · ~3,60 € · 1 sin precio · 2026-11-28 10:00
+
+                - [ ] 2 kg Patatas
+                - [ ] 1 Leche entera #urgente — 1,20 € (vence 2026-11-30)
+    ShoppingMarkdownHead:
+      description: Disponible
+      headers:
+        Content-Type:
+          schema:
+            type: string
+            example: 'text/markdown; charset=utf-8'
+        Content-Length:
+          $ref: '#/components/headers/ContentLength'
+        Content-Disposition:
+          description: Pista de nombre de archivo.
+          schema:
+            type: string
+            example: 'inline; filename="shopping.md"'
+        ETag:
+          $ref: '#/components/headers/ETag'
+        Last-Modified:
+          $ref: '#/components/headers/LastModified'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
+    ShoppingTagMarkdownHead:
+      description: Disponible
+      headers:
+        Content-Type:
+          schema:
+            type: string
+            example: 'text/markdown; charset=utf-8'
+        Content-Length:
+          $ref: '#/components/headers/ContentLength'
+        Content-Disposition:
+          description: Pista de nombre de archivo para la vista por tag.
+          schema:
+            type: string
+            example: 'inline; filename="shopping-frescos.md"'
+        ETag:
+          $ref: '#/components/headers/ETag'
+        Last-Modified:
+          $ref: '#/components/headers/LastModified'
+        Cache-Control:
+          $ref: '#/components/headers/CacheControl'
 
   schemas:
     StatusResponse:
@@ -1321,6 +2266,12 @@ components:
         todo_count:
           type: integer
           minimum: 0
+        shopping_item_count:
+          type: integer
+          minimum: 0
+          description: |
+            Número de ítems de compra. Se incluye cuando el módulo `/shopping`
+            está implementado; los clientes antiguos ignoran el campo.
         server_time:
           type: string
           format: date-time
@@ -1346,15 +2297,15 @@ components:
         offset:
           type: integer
           minimum: 0
-          description: Presente en `/top`; ausente en `/todos/top`.
+          description: Presente en `/top`; ausente en `/todos/top` y `/shopping/top`.
         limit:
           type: integer
           minimum: 1
           maximum: 30
-          description: Presente en `/top`; ausente en `/todos/top`.
+          description: Presente en `/top`; ausente en `/todos/top` y `/shopping/top`.
         has_more:
           type: boolean
-          description: Presente en `/top`; ausente en `/todos/top`.
+          description: Presente en `/top`; ausente en `/todos/top` y `/shopping/top`.
         next_offset:
           type: integer
           nullable: true
@@ -1379,7 +2330,8 @@ components:
           type: string
           description: |
             Identificador estable del ítem. En /top coincide con `{itemId}`;
-            en /todos/top es `todos` o `todos-tag-<tag>`.
+            en /todos/top es `todos` o `todos-tag-<tag>`; en /shopping/top es
+            `shopping` o `shopping-tag-<tag>`.
           example: '42123456'
         rank:
           type: integer
@@ -1387,15 +2339,15 @@ components:
         type:
           type: string
           example: story
-          description: 'Tipo del ítem. En /top: story, ask, job, poll, ... En /todos/top: todo. No es un enum cerrado.'
+          description: 'Tipo del ítem. En /top: story, ask, job, poll, ... En /todos/top: todo. En /shopping/top: shopping. No es un enum cerrado.'
         title:
           type: string
         hn_url:
           type: string
           format: uri
           description: |
-            En /top es la URL del ítem en Hacker News; en /todos/top es la
-            URL absoluta del Markdown correspondiente.
+            En /top es la URL del ítem en Hacker News; en /todos/top y
+            /shopping/top es la URL absoluta del Markdown correspondiente.
         url:
           type: string
           format: uri
@@ -1441,8 +2393,9 @@ components:
           type: string
           nullable: true
           description: |
-            Ruta relativa a `servers[0].url` (ej. `/v1/articles/42123456.md`).
-            El cliente rechaza URLs absolutas, otros hosts y esquemas != https.
+            Ruta relativa a `servers[0].url` (ej. `/v1/articles/42123456.md`,
+            `/v1/todos.md` o `/v1/shopping.md`). El cliente rechaza URLs
+            absolutas, otros hosts y esquemas != https.
         content_type:
           type: string
           nullable: true
@@ -1489,6 +2442,9 @@ components:
           type: string
           nullable: true
         task_id:
+          type: string
+          nullable: true
+        shopping_item_id:
           type: string
           nullable: true
         retry_after_seconds:
@@ -1821,3 +2777,498 @@ components:
         done:
           type: boolean
           description: Cambia el estado y actualiza `done_at`.
+
+    ShoppingItem:
+      type: object
+      required:
+        - id
+        - title
+        - tags
+        - quantity
+        - currency
+        - purchased
+        - created_at
+        - updated_at
+        - purchased_at
+        - revision
+      properties:
+        id:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          example: c1d2e3f4a5b6c7d8
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+          example: Leche entera
+        tags:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          description: |
+            Tags canónicos en minúsculas. El primer elemento es el tag
+            primario y se usa para agrupar por pasillo en Markdown. Puede
+            estar vacío.
+          items:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
+            example: frescos
+        details:
+          type: string
+          maxLength: 1000
+          description: |
+            Nota opcional. Se preservan los saltos de línea y se renderiza
+            como líneas indentadas bajo el ítem en el Markdown.
+          example: 'Llamar a la tienda antes de las 18:00'
+        due_date:
+          type: string
+          format: date
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+          nullable: true
+          description: |
+            Fecha para la que se necesita el ítem, en `YYYY-MM-DD` (UTC, sin
+            hora). Se renderiza como `(vence YYYY-MM-DD)`. Ausente = sin
+            fecha. Se compara como cadena ISO; `overdue` es `< hoy` y
+            `due_soon` está entre `hoy` y `hoy + due_days`.
+          example: '2026-11-30'
+        quantity:
+          type: number
+          minimum: 0.001
+          maximum: 9999
+          description: Cantidad; hasta 3 decimales. Default 1.
+          example: 2
+        unit:
+          type: string
+          pattern: '^[a-z0-9]{1,16}$'
+          nullable: true
+          description: |
+            Unidad (`kg`, `g`, `l`, `ml`, `pcs`, `pack`, `box`, `bottle`,
+            `bag`, `can`, ...). No es un enum cerrado. Ausente = unidades.
+          example: l
+        price_minor:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          nullable: true
+          description: |
+            Importe total estimado de la línea en la unidad mínima de la
+            moneda del servidor (céntimos para EUR). Incluye la cantidad.
+            `null` o ausente = sin precio.
+          example: 240
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: |
+            Moneda ISO 4217 del servidor (`SHOPPING_CURRENCY`, default `EUR`).
+            Solo lectura.
+          example: EUR
+        purchased:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        purchased_at:
+          type: string
+          format: date-time
+          nullable: true
+        revision:
+          type: integer
+          minimum: 1
+          description: Incrementa en cada modificación.
+
+    ShoppingCounts:
+      type: object
+      required: [open, purchased, total, due_soon, overdue]
+      properties:
+        open:
+          type: integer
+          minimum: 0
+        purchased:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+        due_soon:
+          type: integer
+          minimum: 0
+          description: |
+            Ítems pendientes con fecha entre hoy y hoy + `due_days`
+            (inclusive). No incluye los vencidos.
+        overdue:
+          type: integer
+          minimum: 0
+          description: Ítems pendientes con fecha anterior a hoy.
+
+    ShoppingTotals:
+      type: object
+      required: [currency, open_minor, purchased_minor, total_minor, unpriced_open]
+      properties:
+        currency:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          example: EUR
+        open_minor:
+          type: integer
+          minimum: 0
+          description: Suma de `price_minor` de los ítems pendientes con precio.
+        purchased_minor:
+          type: integer
+          minimum: 0
+          description: Suma de `price_minor` de los ítems comprados con precio.
+        total_minor:
+          type: integer
+          minimum: 0
+          description: '`open_minor` + `purchased_minor`.'
+        unpriced_open:
+          type: integer
+          minimum: 0
+          description: Ítems pendientes sin `price_minor`.
+
+    ShoppingTagCount:
+      type: object
+      required: [tag, open, purchased, total, due_soon, overdue]
+      properties:
+        tag:
+          type: string
+          example: frescos
+        open:
+          type: integer
+          minimum: 0
+        purchased:
+          type: integer
+          minimum: 0
+        total:
+          type: integer
+          minimum: 0
+        due_soon:
+          type: integer
+          minimum: 0
+        overdue:
+          type: integer
+          minimum: 0
+
+    ShoppingIndexResponse:
+      type: object
+      required:
+        - schema_version
+        - generated_at
+        - filter
+        - counts
+        - totals
+        - tags
+        - offset
+        - limit
+        - returned_count
+        - truncated
+        - has_more
+        - items
+      properties:
+        schema_version:
+          type: integer
+          example: 1
+        generated_at:
+          type: string
+          format: date-time
+          description: Última modificación del store de compras (UTC); estable entre escrituras.
+        filter:
+          type: object
+          required: [status]
+          properties:
+            tag:
+              type: string
+              nullable: true
+            status:
+              type: string
+              enum: [open, purchased, all, due_soon, overdue]
+            due_days:
+              type: integer
+              minimum: 1
+              maximum: 30
+              description: Horizonte efectivo para `due_soon` y sus contadores.
+        counts:
+          allOf:
+            - $ref: '#/components/schemas/ShoppingCounts'
+          description: Recuentos globales, no filtrados.
+        totals:
+          allOf:
+            - $ref: '#/components/schemas/ShoppingTotals'
+          description: Totales globales, no filtrados.
+        tags:
+          type: array
+          description: Recuentos globales por tag, orden alfabético.
+          items:
+            $ref: '#/components/schemas/ShoppingTagCount'
+        offset:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+        returned_count:
+          type: integer
+          description: Número de ítems en `items`.
+        truncated:
+          type: boolean
+          description: true si se recortó por `has_more` o por el límite de 128 KiB.
+        has_more:
+          type: boolean
+        next_offset:
+          type: integer
+          nullable: true
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShoppingItem'
+
+    ShoppingTagsResponse:
+      type: object
+      required:
+        - schema_version
+        - generated_at
+        - counts
+        - totals
+        - tags
+        - untagged
+        - offset
+        - limit
+        - returned_count
+        - truncated
+        - has_more
+      properties:
+        schema_version:
+          type: integer
+          example: 1
+        generated_at:
+          type: string
+          format: date-time
+        counts:
+          allOf:
+            - $ref: '#/components/schemas/ShoppingCounts'
+        totals:
+          allOf:
+            - $ref: '#/components/schemas/ShoppingTotals'
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShoppingTagCount'
+        untagged:
+          allOf:
+            - $ref: '#/components/schemas/ShoppingCounts'
+          description: Ítems sin tags.
+        offset:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+        returned_count:
+          type: integer
+          description: Número de tags en `tags`.
+        truncated:
+          type: boolean
+        has_more:
+          type: boolean
+        next_offset:
+          type: integer
+          nullable: true
+
+    CreateShoppingItemRequest:
+      type: object
+      required: [text]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          description: |
+            ID opcional para creación idempotente. Si ya existe un ítem con
+            ese ID, se devuelve `200` con el ítem existente; en caso contrario
+            `201`. Ausente o vacío genera un ID nuevo.
+          example: c1d2e3f4a5b6c7d8
+        text:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: |
+            Texto del ítem. Los hashtags se extraen, se normalizan a
+            minúsculas y se eliminan del título.
+          example: 'Leche entera #frescos #urgente'
+        tags:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          description: Tags adicionales; se unen a los parseados de `text`.
+          items:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
+        details:
+          type: string
+          maxLength: 1000
+          description: Nota opcional; los saltos de línea se preservan.
+        due_date:
+          type: string
+          format: date
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+          nullable: true
+          description: |
+            Fecha para la que se necesita, en `YYYY-MM-DD`. `null` o ausente =
+            sin fecha. Una fecha inválida devuelve 400 con `field: due_date`.
+          example: '2026-11-30'
+        quantity:
+          type: number
+          minimum: 0.001
+          maximum: 9999
+          default: 1
+          description: Cantidad; hasta 3 decimales.
+          example: 2
+        unit:
+          type: string
+          pattern: '^[a-z0-9]{1,16}$'
+          nullable: true
+          description: Unidad. `null` o ausente = unidades.
+          example: l
+        price_minor:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          nullable: true
+          description: |
+            Total estimado de la línea en la unidad mínima de la moneda del
+            servidor. `null` o ausente = sin precio.
+          example: 240
+        purchased:
+          type: boolean
+          default: false
+
+    UpdateShoppingItemRequest:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 300
+          description: |
+            Si está presente, actualiza el título. Nunca borra los tags por sí
+            solo: si `tags` está ausente, los hashtags del texto se fusionan
+            con los tags existentes y, si no hay hashtags, se conservan.
+        tags:
+          type: array
+          maxItems: 10
+          uniqueItems: true
+          description: |
+            Si está presente, reemplaza la lista de tags, incluso con `[]`
+            (que borra todos). Tiene prioridad sobre los hashtags de `text`.
+          items:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
+        details:
+          type: string
+          maxLength: 1000
+          description: Si está presente, reemplaza la nota (cadena vacía la borra).
+        due_date:
+          type: string
+          format: date
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+          nullable: true
+          description: |
+            Si está presente, reemplaza la fecha. `null` o `""` la borra.
+        quantity:
+          type: number
+          minimum: 0.001
+          maximum: 9999
+          description: Si está presente, reemplaza la cantidad.
+        unit:
+          type: string
+          pattern: '^[a-z0-9]{1,16}$'
+          nullable: true
+          description: Si está presente, reemplaza la unidad. `null` o `""` la borra.
+        price_minor:
+          type: integer
+          minimum: 0
+          maximum: 100000000
+          nullable: true
+          description: Si está presente, reemplaza el precio. `null` lo borra.
+        purchased:
+          type: boolean
+          description: Cambia el estado y actualiza `purchased_at`.
+
+    CreateShoppingItemsBulkRequest:
+      type: object
+      required: [items]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CreateShoppingItemRequest'
+
+    CreateShoppingItemsBulkResponse:
+      type: object
+      required: [created_count, existing_count, items]
+      properties:
+        created_count:
+          type: integer
+          minimum: 0
+        existing_count:
+          type: integer
+          minimum: 0
+          description: Ítems cuyo `id` ya existía y se devolvieron sin cambios.
+        items:
+          type: array
+          description: Ítems resultantes, en el mismo orden que la petición.
+          items:
+            $ref: '#/components/schemas/ShoppingItem'
+
+    UpdateShoppingItemsBulkRequest:
+      type: object
+      required: [ids, purchased]
+      additionalProperties: false
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+        purchased:
+          type: boolean
+
+    UpdateShoppingItemsBulkResponse:
+      type: object
+      required: [updated, unchanged, not_found]
+      properties:
+        updated:
+          type: array
+          items:
+            type: string
+          description: Ítems cuyo estado cambió; su `revision` incrementó.
+        unchanged:
+          type: array
+          items:
+            type: string
+          description: Ítems que ya tenían el valor solicitado.
+        not_found:
+          type: array
+          items:
+            type: string
+          description: IDs que no existen.
+
+    ClearPurchasedResponse:
+      type: object
+      required: [deleted_count]
+      properties:
+        deleted_count:
+          type: integer
+          minimum: 0
