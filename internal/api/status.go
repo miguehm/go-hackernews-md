@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"hnmd/internal/shopping"
 	"hnmd/internal/store"
 	"hnmd/internal/todo"
 )
@@ -13,18 +14,20 @@ import (
 type StatusHandler struct {
 	hn          *store.Store
 	todos       *todo.Store
+	shopping    *shopping.Store
 	authEnabled bool
 	version     string
 	now         func() time.Time
 }
 
-func NewStatusHandler(hn *store.Store, todos *todo.Store, authEnabled bool, version string) *StatusHandler {
+func NewStatusHandler(hn *store.Store, todos *todo.Store, shopping *shopping.Store, authEnabled bool, version string) *StatusHandler {
 	if version == "" {
 		version = "dev"
 	}
 	return &StatusHandler{
 		hn:          hn,
 		todos:       todos,
+		shopping:    shopping,
 		authEnabled: authEnabled,
 		version:     version,
 		now:         time.Now,
@@ -49,6 +52,7 @@ func (h *StatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		LastRefreshError       *string `json:"last_refresh_error,omitempty"`
 		LastRefreshErrorAt     *string `json:"last_refresh_error_at,omitempty"`
 		TodoCount              int     `json:"todo_count"`
+		ShoppingItemCount      int     `json:"shopping_item_count"`
 		ServerTime             string  `json:"server_time"`
 	}{
 		SchemaVersion: 1,
@@ -69,6 +73,9 @@ func (h *StatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.todos != nil {
 		resp.TodoCount = h.todos.Count()
+	}
+	if h.shopping != nil {
+		resp.ShoppingItemCount = h.shopping.Count()
 	}
 
 	data, err := json.Marshal(resp)

@@ -1785,15 +1785,17 @@ components:
         type: string
     LastModified:
       description: |
-        Fecha de última modificación en formato HTTP. En índices de tareas es
-        el timestamp del store; en tareas y artículos, su `updated_at`.
+        Fecha de última modificación en formato HTTP. En índices de tareas y
+        compras es el timestamp del store; en tareas, ítems de compra y
+        artículos, su `updated_at`.
       schema:
         type: string
     CacheControl:
       description: |
         `private, no-cache` en respuestas revalidables (`/top`, artículos,
-        `/todos` y `/todos/tags`); `no-store` en contenido mutable (tareas,
-        Markdown de tareas, `/status` y errores).
+        `/todos`, `/todos/tags`, `/shopping` y `/shopping/tags`); `no-store`
+        en contenido mutable (tareas, ítems de compra, Markdown, `/status` y
+        errores).
       schema:
         type: string
         example: 'private, no-cache'
@@ -2228,14 +2230,14 @@ components:
   schemas:
     StatusResponse:
       type: object
-      required: [schema_version, version, auth_enabled, ready, todo_count, server_time]
+      required: [schema_version, version, auth_enabled, ready, todo_count, shopping_item_count, server_time]
       properties:
         schema_version:
           type: integer
           example: 1
         version:
           type: string
-          example: 1.5.0
+          example: 1.8.0
         auth_enabled:
           type: boolean
           example: true
@@ -2270,8 +2272,7 @@ components:
           type: integer
           minimum: 0
           description: |
-            Número de ítems de compra. Se incluye cuando el módulo `/shopping`
-            está implementado; los clientes antiguos ignoran el campo.
+            Número de ítems de compra. Presente desde la versión 1.8.0.
         server_time:
           type: string
           format: date-time

@@ -17,6 +17,7 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 
+	"hnmd/internal/shopping"
 	"hnmd/internal/store"
 	"hnmd/internal/todo"
 )
@@ -45,7 +46,7 @@ func loadContract(t *testing.T) routers.Router {
 	return router
 }
 
-func contractFixtures(t *testing.T) (*store.Store, *todo.Store) {
+func contractFixtures(t *testing.T) (*store.Store, *todo.Store, *shopping.Store) {
 	t.Helper()
 	str := func(v string) *string { return &v }
 	num := func(v int) *int { return &v }
@@ -73,7 +74,11 @@ func contractFixtures(t *testing.T) (*store.Store, *todo.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return hn, todos
+	shoppingStore, err := shopping.NewStore(filepath.Join(t.TempDir(), "shopping.json"), 100, "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hn, todos, shoppingStore
 }
 
 type contractCase struct {
@@ -87,13 +92,13 @@ type contractCase struct {
 
 func TestResponsesMatchOpenAPIContract(t *testing.T) {
 	router := loadContract(t)
-	hn, todos := contractFixtures(t)
+	hn, todos, shoppingStore := contractFixtures(t)
 	h := NewRouter(RouterDeps{
-		HN: hn, Todos: todos, APIKeys: []string{"secret"}, Version: "contract",
+		HN: hn, Todos: todos, Shopping: shoppingStore, APIKeys: []string{"secret"}, Version: "contract",
 		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	})
 	warming := NewRouter(RouterDeps{
-		HN: store.New(), Todos: todos, APIKeys: []string{"secret"},
+		HN: store.New(), Todos: todos, Shopping: shoppingStore, APIKeys: []string{"secret"},
 		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	})
 
@@ -126,6 +131,25 @@ func TestResponsesMatchOpenAPIContract(t *testing.T) {
 		{"tag markdown", http.MethodGet, "/todos/tags/casa.md", "", auth, 200},
 		{"todos top", http.MethodGet, "/todos/top?tags=true", "", auth, 200},
 		{"delete", http.MethodDelete, "/todos/tasks/t1", "", map[string]string{"Authorization": "Bearer secret", "If-Match": "*"}, 204},
+		{"create shopping item", http.MethodPost, "/shopping/items", `{"id":"s1","text":"Leche entera #frescos","quantity":2,"unit":"l","price_minor":240,"due_date":"2026-12-01"}`, jsonAuth, 201},
+		{"create shopping item retry", http.MethodPost, "/shopping/items", `{"id":"s1","text":"Leche entera #frescos"}`, jsonAuth, 200},
+		{"create shopping item invalid", http.MethodPost, "/shopping/items", `{"text":""}`, jsonAuth, 400},
+		{"get shopping item", http.MethodGet, "/shopping/items/s1", "", auth, 200},
+		{"shopping item not found", http.MethodGet, "/shopping/items/missing", "", auth, 404},
+		{"patch shopping item without If-Match", http.MethodPatch, "/shopping/items/s1", `{"purchased":true}`, jsonAuth, 428},
+		{"patch shopping item stale revision", http.MethodPatch, "/shopping/items/s1", `{"purchased":true}`, with(map[string]string{"If-Match": `"9"`}), 412},
+		{"patch shopping item", http.MethodPatch, "/shopping/items/s1", `{"purchased":true}`, with(map[string]string{"If-Match": `"1"`}), 200},
+		{"shopping", http.MethodGet, "/shopping?status=all", "", auth, 200},
+		{"shopping tags", http.MethodGet, "/shopping/tags", "", auth, 200},
+		{"shopping markdown", http.MethodGet, "/shopping.md", "", auth, 200},
+		{"shopping markdown head", http.MethodHead, "/shopping.md", "", auth, 200},
+		{"shopping tag markdown", http.MethodGet, "/shopping/tags/frescos.md", "", auth, 200},
+		{"shopping tag markdown head", http.MethodHead, "/shopping/tags/frescos.md", "", auth, 200},
+		{"shopping top", http.MethodGet, "/shopping/top?tags=true", "", auth, 200},
+		{"create shopping bulk", http.MethodPost, "/shopping/items/bulk", `{"items":[{"id":"b1","text":"Detergente #limpieza","price_minor":899},{"id":"b2","text":"Pilas AAA"}]}`, jsonAuth, 200},
+		{"update shopping bulk", http.MethodPatch, "/shopping/items/bulk", `{"ids":["b1","b2"],"purchased":true}`, jsonAuth, 200},
+		{"clear purchased", http.MethodDelete, "/shopping/purchased?before=2030-01-01", "", auth, 200},
+		{"delete shopping item", http.MethodDelete, "/shopping/items/s1", "", map[string]string{"Authorization": "Bearer secret", "If-Match": "*"}, 204},
 	}
 
 	run := func(t *testing.T, handler http.Handler, tc contractCase) {
@@ -184,8 +208,12 @@ func TestResponsesMatchOpenAPIContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	emptyShopping, err := shopping.NewStore(filepath.Join(t.TempDir(), "empty-shopping.json"), 100, "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
 	empty := NewRouter(RouterDeps{
-		HN: hn, Todos: emptyTodos, APIKeys: []string{"secret"},
+		HN: hn, Todos: emptyTodos, Shopping: emptyShopping, APIKeys: []string{"secret"},
 		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
 	})
 	for _, tc := range []contractCase{
@@ -193,9 +221,21 @@ func TestResponsesMatchOpenAPIContract(t *testing.T) {
 		{"todos empty", http.MethodGet, "/todos", "", auth, 200},
 		{"todos all empty", http.MethodGet, "/todos?status=all", "", auth, 200},
 		{"todos top empty", http.MethodGet, "/todos/top?tags=true", "", auth, 200},
+		{"shopping empty", http.MethodGet, "/shopping?status=all", "", auth, 200},
+		{"shopping tags empty", http.MethodGet, "/shopping/tags", "", auth, 200},
+		{"shopping markdown empty", http.MethodGet, "/shopping.md", "", auth, 200},
+		{"shopping top empty", http.MethodGet, "/shopping/top?tags=true", "", auth, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) { run(t, empty, tc) })
 	}
+
+	noWrites := NewRouter(RouterDeps{
+		HN: hn, Todos: emptyTodos, Shopping: emptyShopping,
+		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+	t.Run("shopping forbidden", func(t *testing.T) {
+		run(t, noWrites, contractCase{"shopping forbidden", http.MethodPost, "/shopping/items", `{"text":"Leche"}`, map[string]string{"Content-Type": "application/json"}, 403})
+	})
 
 	t.Run("warming up", func(t *testing.T) {
 		run(t, warming, contractCase{"warming", http.MethodGet, "/top", "", auth, 503})

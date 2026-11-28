@@ -12,6 +12,7 @@ type errorBody struct {
 	Field             *string `json:"field,omitempty"`
 	ItemID            *string `json:"item_id,omitempty"`
 	TaskID            *string `json:"task_id,omitempty"`
+	ShoppingItemID    *string `json:"shopping_item_id,omitempty"`
 	RetryAfterSeconds *int    `json:"retry_after_seconds,omitempty"`
 	CurrentRevision   *int    `json:"current_revision,omitempty"`
 }
@@ -20,6 +21,7 @@ type errorOptions struct {
 	field           string
 	itemID          string
 	taskID          string
+	shoppingItemID  string
 	retryAfter      *int
 	currentRevision *int
 }
@@ -43,6 +45,9 @@ func writeErrorWith(w http.ResponseWriter, status int, code, message string, opt
 	}
 	if opts.taskID != "" {
 		body.TaskID = &opts.taskID
+	}
+	if opts.shoppingItemID != "" {
+		body.ShoppingItemID = &opts.shoppingItemID
 	}
 	data, err := json.Marshal(body)
 	if err != nil {

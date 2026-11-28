@@ -13,7 +13,7 @@ import (
 
 func TestStatusReportsLastRefreshError(t *testing.T) {
 	st := store.New()
-	h := NewStatusHandler(st, nil, false, "test")
+	h := NewStatusHandler(st, nil, nil, false, "test")
 
 	get := func() map[string]any {
 		t.Helper()

@@ -162,7 +162,7 @@ func TestStatusHandler(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 
-	h := NewStatusHandler(store.New(), todoStore, true, "1.5.0")
+	h := NewStatusHandler(store.New(), todoStore, nil, true, "1.5.0")
 	rr := httptest.NewRecorder()
 	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
 	if rr.Code != http.StatusOK {
@@ -185,7 +185,7 @@ func TestStatusHandler(t *testing.T) {
 		t.Fatalf("Cache-Control = %q", got)
 	}
 
-	ready := NewStatusHandler(readyStore(nil, nil), todoStore, false, "")
+	ready := NewStatusHandler(readyStore(nil, nil), todoStore, nil, false, "")
 	rr = httptest.NewRecorder()
 	ready.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
 	var readyResp struct {
