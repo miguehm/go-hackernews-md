@@ -8,6 +8,29 @@
 - Task `text` (300) and `title` (200) limits are now counted in characters (Unicode code points), not bytes, matching the OpenAPI `maxLength` contract. Accented text and emoji are no longer rejected early.
 - Added contract-test cases for empty task lists so `null` arrays are caught by schema validation.
 
+## 1.9.0 — 2026-11-28
+
+Shopping is now JSON-only. No task or article endpoint changed.
+
+### Removed
+
+- `GET|HEAD /v1/shopping.md`
+- `GET|HEAD /v1/shopping/tags/{tag}.md`
+- `GET /v1/shopping/top`
+- The OpenAPI tags `shopping-content` and `shopping-index` and the `ShoppingMarkdown*`/`ShoppingTagMarkdown*` response components.
+
+### Changed
+
+- `/v1/shopping` and `/v1/shopping/tags` remain the source of truth for the shopping list; the KOReader plugin renders the list from the JSON.
+- CRUD, bulk create/update, clear-purchased, `ETag`/`304`, pagination, totals and `If-Match` are unchanged.
+- The OpenAPI document is version `1.9.0`.
+
+### Migration for clients
+
+- Replace downloads of `/v1/shopping.md` and `/v1/shopping/tags/{tag}.md` with `GET /v1/shopping` (and `GET /v1/shopping/tags` for counters).
+- Remove any dependency on `/v1/shopping/top`; shopping entries are no longer published through the KindleHome index.
+- Existing JSON fields and write semantics are unchanged, so CRUD and bulk clients need no changes.
+
 ## 1.8.0 — 2026-11-28
 
 Shopping list module. No existing endpoint changed shape.

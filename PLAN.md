@@ -1,6 +1,32 @@
+# Plan — hnmd 1.9.0 (shopping JSON-only)
+
+Estado: completado (2026-11-28). El módulo de compras deja de generar Markdown y de publicar `/shopping/top`; el plugin KOReader pinta la lista desde `/v1/shopping`.
+
+## Objetivo
+
+Retirar la representación Markdown de compras sin tocar el JSON, el CRUD, las operaciones masivas, los totales ni la semántica de transporte.
+
+## Cambios
+
+- [x] Contrato 1.9.0: eliminar `/shopping.md`, `/shopping/tags/{tag}.md` y `/shopping/top`; retirar tags y responses asociados.
+- [x] Eliminar rutas `Markdown`, `TagsMarkdown` y `Top` del router.
+- [x] Eliminar `renderMarkdown`, `serveMarkdown`, `Top`, `topItem`, `absoluteURL` y `writeShoppingMarkdown`.
+- [x] Eliminar `internal/shopping/render.go` y sus tests.
+- [x] Mantener `/shopping`, `/shopping/tags`, CRUD, bulk, clear, paginación, ETag/`304` y `If-Match`.
+- [x] Añadir test de regresión: las rutas retiradas responden `404`.
+- [x] Actualizar README, CHANGELOG y este PLAN.
+
+## Verificación
+
+- [x] OpenAPI 1.9.0 válido con `kin-openapi`.
+- [x] `go test ./...`.
+- [x] `make check`.
+
+---
+
 # Plan — hnmd 1.8.0 (módulo shopping)
 
-Estado: contrato 1.8.0 publicado en `openapi.yaml` (2026-11-28); implementación completada y verificada con tests automáticos. Los planes 1.7.0, 1.6.0 y 1.5.0 se conservan más abajo como histórico.
+Estado: contrato 1.8.0 publicado en `openapi.yaml` (2026-11-28); implementación completada y verificada con tests automáticos. La representación Markdown y `/shopping/top` se retiraron en 1.9.0. Los planes 1.7.0, 1.6.0 y 1.5.0 se conservan más abajo como histórico.
 
 ## Objetivo
 

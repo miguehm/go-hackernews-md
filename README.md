@@ -23,7 +23,7 @@ The scraper only fetches `http`/`https` URLs, follows at most 5 redirects, ignor
 - Optional bearer API key authentication
 - Index capped at 128 KiB, articles capped at 512 KiB
 - Todo module: JSON + Markdown views, flat `#tags`, optional due dates (`due_soon`/`overdue` filters), deterministic ordering
-- Shopping module: quantities, units, prices, totals, due dates, `purchased` state, bulk operations and Markdown grouped by aisle
+- Shopping module: JSON indexes with quantities, units, prices, totals, due dates, `purchased` state and bulk operations; the KOReader plugin renders the list from the JSON
 - Persistent, atomic JSON stores for tasks and shopping items, each with `.bak` fallback
 - Conditional reads (`If-None-Match` → `304`) and gzip for `/v1/top`, articles, `/v1/todos`, `/v1/todos/tags`, `/v1/shopping` and `/v1/shopping/tags`
 - Offset pagination for `/v1/top`, `/v1/todos`, `/v1/todos/tags`, `/v1/shopping` and `/v1/shopping/tags`
@@ -77,7 +77,7 @@ curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json
   -d '{"text":"Comprar leche #casa #urgente"}' \
   http://localhost:8982/v1/todos/tasks
 
-curl -H "Authorization: Bearer <key>" http://localhost:8982/v1/shopping.md
+curl -H "Authorization: Bearer <key>" http://localhost:8982/v1/shopping
 curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
   -d '{"text":"Leche entera #frescos","quantity":2,"unit":"l","price_minor":240}' \
   http://localhost:8982/v1/shopping/items
@@ -109,7 +109,7 @@ Environment variables read at startup:
 | `SHOPPING_MAX_ITEMS` | `1000` | integer | Maximum number of stored shopping items. Invalid values fall back to the default with a warning. |
 | `SHOPPING_CURRENCY` | `EUR` | ISO 4217 (three uppercase letters) | Server-wide currency for `price_minor` and totals. Invalid values warn and fall back to `EUR`. |
 | `SHOPPING_ALLOW_INSECURE_WRITES` | `false` | `true/false`, `1/0`, `yes/no`, `on/off` | Allow shopping writes when `API_KEYS` is unset. Off by default. |
-| `PUBLIC_BASE_URL` | _(empty)_ | URL | Optional external base URL used for absolute `hn_url` values in `/v1/todos/top` and `/v1/shopping/top`. |
+| `PUBLIC_BASE_URL` | _(empty)_ | URL | Optional external base URL used for absolute `hn_url` values in `/v1/todos/top`. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` | Minimum log level. Invalid values cause startup failure. |
 | `LOG_FORMAT` | `json` | `json`, `text` | Log output format on stderr. Invalid values cause startup failure. |
 | `CORS_ORIGINS` | `web,http://localhost:5173,https://localhost,capacitor://localhost` | Comma-separated origins | Browser allowlist. Overrides the defaults when set; `*` is ignored. `OPTIONS` preflight is answered with `204` before auth. |
@@ -394,10 +394,7 @@ The shopping module lives under `/v1/shopping*` and uses the same transport sema
 | Method | Path | Description |
 | --- | --- | --- |
 | `GET` | `/v1/shopping?tag=&status=&due_days=&tz=` | JSON index with global counts, totals and tag counters |
-| `GET\|HEAD` | `/v1/shopping.md?tag=&status=&due_days=&tz=` | Markdown grouped by primary tag (aisle) |
 | `GET` | `/v1/shopping/tags?due_days=&tz=` | Tag counters, totals and untagged count |
-| `GET\|HEAD` | `/v1/shopping/tags/{tag}.md?status=&due_days=&tz=` | Flat Markdown for one tag |
-| `GET` | `/v1/shopping/top?tags=true` | KindleHome-compatible index with `type: "shopping"` items |
 | `POST` | `/v1/shopping/items` | Create item (idempotent with `id`) |
 | `GET` | `/v1/shopping/items/{id}` | Get item |
 | `PATCH` | `/v1/shopping/items/{id}` | Update item fields/state |
@@ -416,7 +413,7 @@ curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json
 
 `counts`, `totals` and `tags` in `GET /v1/shopping` are global and ignore filters; only `items` is paginated. `totals` includes `open_minor`, `purchased_minor`, `total_minor` and `unpriced_open`, so items without a price are visible instead of being silently ignored.
 
-The Markdown groups pending items by their first tag (`## #frescos`), puts untagged items under `## Sin etiqueta`, and lists purchased items last under `## Comprados` when `status` is not `open`. The header shows pending/purchased counts, the estimated pending total, the number of unpriced pending items and the generation time. The tagged view is flat and omits the tag being filtered.
+The shopping module is JSON-only. The KOReader plugin renders the list from `GET /v1/shopping` and its `items` array; the server does not generate a Markdown document for shopping. The JSON index groups pending items by their first tag in its ordering, puts untagged items last and appends purchased items by `purchased_at` descending.
 
 Bulk creation is validated atomically: one invalid item rejects the whole batch with `field: items[N].<campo>`. Repeated IDs in the same batch are also rejected. Existing IDs are returned unchanged and counted in `existing_count`. Marking items purchased is idempotent; items already in the requested state appear in `unchanged` and do not increment `revision`.
 
@@ -547,9 +544,16 @@ make docker  # container image tagged with that version
 
 The Docker image embeds the version (`--build-arg VERSION=...`) and declares a `HEALTHCHECK` that runs `/server healthcheck`, which probes the local `/health` (sending the first API key when `PROTECT_HEALTH` is on) and exits `0` or `1`.
 
+## 1.9.0 changes
+
+- Removed the shopping Markdown document endpoints (`/v1/shopping.md`, `/v1/shopping/tags/{tag}.md`) and `/v1/shopping/top`.
+- The shopping module is now JSON-only: `/v1/shopping` and `/v1/shopping/tags` remain the source for the KOReader list.
+- CRUD, bulk operations, clear-purchased, ETag/`304`, pagination, totals and `If-Match` are unchanged.
+- See [`CHANGELOG.md`](./CHANGELOG.md) for migration details.
+
 ## 1.8.0 changes
 
-- New shopping module under `/v1/shopping*`: JSON indexes, aisle-grouped Markdown, CRUD, bulk create/checkout and clear-purchased.
+- New shopping module under `/v1/shopping*`: JSON indexes, CRUD, bulk create/checkout and clear-purchased. The 1.8.0 Markdown views were retired in 1.9.0.
 - Shopping items support quantities, units, prices in a server-wide currency, due dates and `purchased`/`purchased_at`.
 - Global `counts`/`totals` and `unpriced_open`; conditional reads with weak ETags and `304`; `If-Match` on individual writes.
 - New configuration: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_CURRENCY`, `SHOPPING_TIMEZONE` and `SHOPPING_ALLOW_INSECURE_WRITES`.
