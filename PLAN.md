@@ -1,3 +1,115 @@
+# Plan — hnmd 1.8.0 (módulo shopping)
+
+Estado: contrato 1.8.0 publicado en `openapi.yaml` (2026-11-28); implementación pendiente. Los planes 1.7.0, 1.6.0 y 1.5.0 se conservan más abajo como histórico.
+
+## Objetivo
+
+Añadir un módulo hermano de `/todos` para listas de compras futuras, con la misma semántica de transporte (ETag, paginación, `If-Match`, `X-Request-ID`, CORS, gzip) pero con modelo propio: cantidades, unidades, precios, totales, fecha de necesidad y estado `purchased`. Sin cambios que rompan los clientes 1.7.
+
+## Decisiones
+
+- Store file-based separado (`SHOPPING_FILE`, default `<data_dir>/shopping.json`), sin tocar `todos.json`. Límite `SHOPPING_MAX_ITEMS=1000`.
+- Reutilizar validación de `internal/todo` donde encaja: `ValidTag`, `NormalizeTags`, `ParseText` (hashtags), `NormalizeDueDate` y el patrón de tag `^[a-z0-9][a-z0-9_-]{0,31}$`.
+- Taxonomía única: hasta 10 tags, el primero es el pasillo y agrupa el Markdown. No se añaden `category` ni `store` como campos.
+- `quantity` numérico (0.001–9999, 3 decimales, default 1) y `unit` libre en minúsculas. `price_minor` entero en la unidad mínima de la moneda; `SHOPPING_CURRENCY` (default `EUR`) es única por servidor y se expone como campo de solo lectura en cada ítem.
+- `totals` globales calculados en servidor: `open_minor`, `purchased_minor`, `total_minor` y `unpriced_open` para no ocultar los ítems sin precio.
+- `purchased` booleano + `purchased_at` en lugar de `done`/`done_at`. `due_date`, `due_days`, `tz`, `overdue` y `due_soon` mantienen la semántica de tareas.
+- Orden: pendientes por tag primario, luego `due_date` ascendente (sin fecha al final) y `title`/`created_at`; comprados al final por `purchased_at` descendente. Así una sección de pasillo no se fragmenta.
+- Escrituras individuales (`POST` idempotente, `PATCH`, `DELETE`) con `If-Match` obligatorio en `PATCH`/`DELETE` y `ETag` = `revision`, igual que tareas.
+- Operaciones masivas como excepción documentada: idempotentes, sin `If-Match`. Alta atómica de ≤100 ítems; marcado de ≤200 como comprados; vaciado de comprados con `before` opcional. Cada cambio incrementa `revision`.
+- `GET /shopping/top` reutiliza `store.IndexItem` y `HnIndexResponse` con `type: shopping`, `id: shopping` / `shopping-tag-<tag>`.
+- `generated_at` = `store.LastModified()`; ETag débil calculado sobre el cuerpo final tras paginar y truncar. `no-store` en ítems y Markdown; `private, no-cache` en `/shopping` y `/shopping/tags`.
+- `/status` expone `shopping_item_count` como campo opcional en 1.8.0 para no invalidar respuestas de servidores 1.7; pasa a `required` en la fase S5, cuando la implementación lo emita siempre.
+- Auth igual que tareas: bearer cuando `API_KEYS` está configurado; con auth deshabilitada, `403` salvo `SHOPPING_ALLOW_INSECURE_WRITES=true`. `SHOPPING_TIMEZONE` con fallback a `TODO_TIMEZONE`/`UTC`.
+
+## Fases
+
+### S0 — Contrato
+
+- [x] `openapi.yaml` 1.8.0: paths `/shopping*`, parámetros, respuestas, schemas, `ErrorResponse.shopping_item_id`, descripción del módulo y encabezados de `/top`.
+- [x] `doc.Validate` y `TestResponsesMatchOpenAPIContract` pasan con el contrato nuevo (rutas antiguas sin cambios de comportamiento).
+
+### S1 — Dominio `internal/shopping`
+
+- [ ] `Item` con `id`, `title`, `tags`, `details`, `due_date`, `quantity`, `unit`, `price_minor`, `currency`, `purchased`, `created_at`, `updated_at`, `purchased_at`, `revision`.
+- [ ] `Store` file-based con escritura atómica, `LastModified()` monótono, `NewID()`, clone defensivo y límite de 1000 ítems.
+- [ ] Normalización: hashtags vía `todo.ParseText`, tags vía `todo.NormalizeTags`, `due_date` vía `todo.NormalizeDueDate`, `quantity` (3 decimales), `unit` y `price_minor`. Errores de validación con `Field` para `400`.
+- [ ] `FilterItems` / `SortItems` / `ComputeCounts` / `ComputeTagCounts` / `ComputeTotals` con el orden y los contadores definidos; `untagged` incluido.
+- [ ] Tests unitarios de normalización, límites, idempotencia por ID, revisiones, filtros, conteos y totales.
+
+### S2 — Config y wiring
+
+- [ ] `internal/config`: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_CURRENCY`, `SHOPPING_TIMEZONE`, `SHOPPING_ALLOW_INSECURE_WRITES`.
+- [ ] `RouterDeps.Shopping` y creación del handler con `publicBaseURL`, location y `writesAllowed`.
+- [ ] Registrar en `api.NewRouter` todas las rutas del contrato; `/v1/shopping/items/bulk` antes que `/v1/shopping/items/{id}`.
+- [ ] `/status` añade `shopping_item_count`.
+
+### S3 — Handler HTTP
+
+- [ ] `internal/api/shopping_handler.go`, `shopping_read.go`, `shopping_write.go`, `shopping_params.go`, `shopping_response.go`, espejo de los archivos `todo_*`.
+- [ ] `GET /shopping` y `/shopping/tags`: paginación, filtros, `generated_at` estable, `ETag` débil y `304`.
+- [ ] `GET/HEAD /shopping.md`, `GET/HEAD /shopping/tags/{tag}.md`: `Content-Length`, `Content-Disposition`, `no-store` y truncado a 512 KiB.
+- [ ] `GET /shopping/top`: mismo indexador que `/todos/top` con `type: shopping`.
+- [ ] CRUD individual: `200`/`201` idempotente, `404`, `412` con `current_revision`, `428`, `403`, `413`.
+- [ ] Masivas: alta atómica, marcado por IDs y vaciado de comprados, con los objetos de respuesta del contrato.
+- [ ] Errores con `ErrorResponse` (incluye `shopping_item_id`) y `Vary`/gzip heredados del middleware.
+
+### S4 — Markdown
+
+- [ ] `internal/shopping/render.go`: `# Compra`, cabecera con pendientes/comprados/total/~sin precio/fecha, secciones `## #<tag>` y `## Sin etiqueta`, `## Comprados` solo con `status != open`.
+- [ ] Línea `- [ ] 2 kg Patatas #urgente — 2,40 € (vence YYYY-MM-DD)` con `details` indentado; vista por tag plana y sin repetir el tag filtrado.
+- [ ] Tests de render: vacío, sin tags, comprados, trimestre de precios, truncado y filtro por tag.
+
+### S5 — Tests de contrato y regresión
+
+- [ ] Extender `internal/api/contract_test.go` con casos shopping: crear/recrear, `400`, `403`, `412`, `428`, índices, Markdown, HEAD, top, bulk y clear.
+- [ ] `shopping_cache_test.go`: ETag estable y `304`, cambio tras escritura, `private, no-cache` en índices y `no-store` en mutables.
+- [ ] `shopping_limits_test.go`: 100/200 IDs, 64 KiB de body, 1000 ítems, fechas y timezone inválidas.
+- [ ] Pasar `shopping_item_count` a `required` en `StatusResponse` y verificar que el contrato sigue verde.
+- [ ] Regresión: todos los tests de `/todos`, `/top` y artículos siguen pasando.
+
+### S6 — Documentación
+
+- [ ] `README.md`: variables nuevas, ejemplos `curl` (alta, bulk, checkout, revalidación) y flujo KindleHome vía `/shopping/top`.
+- [ ] `CHANGELOG.md`: entrada 1.8.0 con notas para clientes (campos nuevos, `purchased`, `totals`, endpoints masivos).
+- [ ] Este `PLAN.md` actualizado al cerrar cada fase.
+
+### S7 — Verificación y entrega
+
+- [ ] `make check` (gofmt, vet, golangci-lint, `go test -race`, govulncheck).
+- [ ] Matriz manual `curl`: auth, paginación, `If-None-Match`/304, gzip, `If-Match`/412/428, idempotencia, bulk, clear y `HEAD`.
+- [ ] Build de la imagen Docker y arranque con `shopping.json` persistente.
+
+## Fuera de alcance
+
+- Recurrencia/restock (`repeat_every_days`) y compra parcial (`purchased_quantity`).
+- `store`/`category` como campos propios, URL/barcode/SKU, sustitutos, plantillas de compra y presupuesto mensual.
+- Alertas de precio (requieren scraping), multi-moneda por ítem, listas compartidas y permisos por usuario.
+- Enlace `source_task_id` con `/todos`: se haría en una iteración separada para evitar acoplamiento entre stores.
+- Cambiar `ErrTaskLimit` a `409`/`422` y endpoint `/metrics` (pendientes de 2.0).
+
+## Verificación
+
+- [x] Contrato 1.8.0 cargado por `kin-openapi` (`doc.Validate`) y `TestResponsesMatchOpenAPIContract` en verde (2026-11-28).
+- [ ] S1 — Dominio y tests unitarios.
+- [ ] S2 — Config y wiring.
+- [ ] S3 — Handler HTTP.
+- [ ] S4 — Markdown.
+- [ ] S5 — Contrato ampliado y regresión.
+- [ ] S6 — Documentación.
+- [ ] S7 — `make check`, matriz `curl` e imagen Docker.
+
+## Criterios de aceptación
+
+- Las 9 rutas `/shopping*` del contrato responden según el esquema 1.8.0 con bearer, y las antiguas no cambian.
+- Dos lecturas idénticas de `/shopping` y `/shopping/tags` devuelven el mismo ETag; `If-None-Match` → `304` sin cuerpo, y cambia tras cualquier escritura.
+- `PATCH`/`DELETE` sin `If-Match` → `428`; con revisión obsoleta → `412` y `current_revision`. Las masivas son idempotentes y no incrementan `revision` en `unchanged`.
+- `totals` y `counts` son globales; `items` y `tags` son la página filtrada; `unpriced_open` coincide con el número de pendientes sin precio.
+- El Markdown agrupa por tag primario, muestra cantidades y precios y es re-descargable en cada refresco; `HEAD` devuelve `Content-Length` sin cuerpo.
+- `go test ./...`, `go test -race ./...`, `go vet ./...`, `go build ./...` y `make check` pasan.
+
+---
+
 # Plan — hnmd 1.7.0
 
 Estado: 1.7.0 completado, verificado y publicado (2026-11-27). Los planes 1.6.0 y 1.5.0 se conservan más abajo como histórico.
