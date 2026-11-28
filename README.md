@@ -85,7 +85,7 @@ curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json
 
 ## Configuration
 
-All invalid strict variables are reported together at startup. Lenient variables (booleans, `TODO_MAX_TASKS`, `TODO_TIMEZONE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_TIMEZONE`, `SHOPPING_CURRENCY`) fall back to their default and log a `configuration` warning.
+All invalid strict variables are reported together at startup. Lenient variables (booleans, `TODO_MAX_TASKS`, `TODO_TIMEZONE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_TIMEZONE`) fall back to their default and log a `configuration` warning.
 
 Environment variables read at startup:
 
@@ -105,14 +105,15 @@ Environment variables read at startup:
 | `TODO_MAX_TASKS` | `1000` | integer | Maximum number of stored tasks. Invalid values fall back to the default with a warning. |
 | `TODO_ALLOW_INSECURE_WRITES` | `false` | `true/false`, `1/0`, `yes/no`, `on/off` | Allow todo writes when `API_KEYS` is unset. Off by default. |
 | `SHOPPING_FILE` | `<DATA_DIR>/shopping.json` | path | JSON file used by the shopping store. A `.bak` copy is kept. |
-| `SHOPPING_TIMEZONE` | `TODO_TIMEZONE`/`UTC` | IANA timezone | Default timezone for shopping `due_soon`/`overdue`, counts, ordering and rendering. Falls back to `TODO_TIMEZONE`; invalid values warn and use that fallback. |
+| `SHOPPING_TIMEZONE` | `TODO_TIMEZONE`/`UTC` | IANA timezone | Default timezone for shopping `due_soon`/`overdue`, counts and ordering. Falls back to `TODO_TIMEZONE`; invalid values warn and use that fallback. |
 | `SHOPPING_MAX_ITEMS` | `1000` | integer | Maximum number of stored shopping items. Invalid values fall back to the default with a warning. |
-| `SHOPPING_CURRENCY` | `EUR` | ISO 4217 (three uppercase letters) | Server-wide currency for `price_minor` and totals. Invalid values warn and fall back to `EUR`. |
 | `SHOPPING_ALLOW_INSECURE_WRITES` | `false` | `true/false`, `1/0`, `yes/no`, `on/off` | Allow shopping writes when `API_KEYS` is unset. Off by default. |
 | `PUBLIC_BASE_URL` | _(empty)_ | URL | Optional external base URL used for absolute `hn_url` values in `/v1/todos/top`. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` | Minimum log level. Invalid values cause startup failure. |
 | `LOG_FORMAT` | `json` | `json`, `text` | Log output format on stderr. Invalid values cause startup failure. |
 | `CORS_ORIGINS` | `web,http://localhost:5173,https://localhost,capacitor://localhost` | Comma-separated origins | Browser allowlist. Overrides the defaults when set; `*` is ignored. `OPTIONS` preflight is answered with `204` before auth. |
+
+`SHOPPING_CURRENCY` is no longer read. If it is still set, startup logs a warning and the shopping currency remains fixed to `MXN`.
 
 ### Logging
 
@@ -403,7 +404,7 @@ The shopping module lives under `/v1/shopping*` and uses the same transport sema
 | `PATCH` | `/v1/shopping/items/bulk` | Mark up to 200 items as purchased/pending |
 | `DELETE` | `/v1/shopping/purchased?before=YYYY-MM-DD` | Clear purchased items |
 
-Each item has `quantity` (default `1`, three decimals max), an optional lowercase `unit`, an optional `price_minor` in the minimum unit of `SHOPPING_CURRENCY` and an optional `due_date`. `purchased` replaces `done`; changing it updates `purchased_at`.
+Each item has `quantity` (default `1`, three decimals max), an optional lowercase `unit`, an optional `price_minor` in Mexican centavos (`MXN`) and an optional `due_date`. `purchased` replaces `done`; changing it updates `purchased_at`.
 
 ```bash
 curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
@@ -549,14 +550,15 @@ The Docker image embeds the version (`--build-arg VERSION=...`) and declares a `
 - Removed the shopping Markdown document endpoints (`/v1/shopping.md`, `/v1/shopping/tags/{tag}.md`) and `/v1/shopping/top`.
 - The shopping module is now JSON-only: `/v1/shopping` and `/v1/shopping/tags` remain the source for the KOReader list.
 - CRUD, bulk operations, clear-purchased, ETag/`304`, pagination, totals and `If-Match` are unchanged.
+- Currency is fixed to `MXN`; `SHOPPING_CURRENCY` was removed. Existing `price_minor` values are reinterpreted as Mexican centavos without conversion.
 - See [`CHANGELOG.md`](./CHANGELOG.md) for migration details.
 
 ## 1.8.0 changes
 
 - New shopping module under `/v1/shopping*`: JSON indexes, CRUD, bulk create/checkout and clear-purchased. The 1.8.0 Markdown views were retired in 1.9.0.
-- Shopping items support quantities, units, prices in a server-wide currency, due dates and `purchased`/`purchased_at`.
+- Shopping items support quantities, units, prices in Mexican pesos (fixed `MXN` since 1.9.0), due dates and `purchased`/`purchased_at`.
 - Global `counts`/`totals` and `unpriced_open`; conditional reads with weak ETags and `304`; `If-Match` on individual writes.
-- New configuration: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_CURRENCY`, `SHOPPING_TIMEZONE` and `SHOPPING_ALLOW_INSECURE_WRITES`.
+- New configuration: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_TIMEZONE` and `SHOPPING_ALLOW_INSECURE_WRITES`.
 - `/v1/status` now includes the required `shopping_item_count`.
 - Docker persistence: mount a volume or bind mount at `/data`; the distroless image runs as `nonroot`, so a bind mount must be writable by that user (a named volume works out of the box).
 

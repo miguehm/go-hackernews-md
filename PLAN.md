@@ -13,6 +13,7 @@ Retirar la representación Markdown de compras sin tocar el JSON, el CRUD, las o
 - [x] Eliminar `renderMarkdown`, `serveMarkdown`, `Top`, `topItem`, `absoluteURL` y `writeShoppingMarkdown`.
 - [x] Eliminar `internal/shopping/render.go` y sus tests.
 - [x] Mantener `/shopping`, `/shopping/tags`, CRUD, bulk, clear, paginación, ETag/`304` y `If-Match`.
+- [x] Fijar la moneda del servidor a `MXN` y eliminar `SHOPPING_CURRENCY`.
 - [x] Añadir test de regresión: las rutas retiradas responden `404`.
 - [x] Actualizar README, CHANGELOG y este PLAN.
 

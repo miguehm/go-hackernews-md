@@ -18,10 +18,12 @@ Shopping is now JSON-only. No task or article endpoint changed.
 - `GET|HEAD /v1/shopping/tags/{tag}.md`
 - `GET /v1/shopping/top`
 - The OpenAPI tags `shopping-content` and `shopping-index` and the `ShoppingMarkdown*`/`ShoppingTagMarkdown*` response components.
+- The `SHOPPING_CURRENCY` environment variable.
 
 ### Changed
 
 - `/v1/shopping` and `/v1/shopping/tags` remain the source of truth for the shopping list; the KOReader plugin renders the list from the JSON.
+- The shopping currency is fixed to `MXN` (Mexican pesos). `price_minor` is in Mexican centavos and `ShoppingItem.currency` is always `MXN`.
 - CRUD, bulk create/update, clear-purchased, `ETag`/`304`, pagination, totals and `If-Match` are unchanged.
 - The OpenAPI document is version `1.9.0`.
 
@@ -29,7 +31,13 @@ Shopping is now JSON-only. No task or article endpoint changed.
 
 - Replace downloads of `/v1/shopping.md` and `/v1/shopping/tags/{tag}.md` with `GET /v1/shopping` (and `GET /v1/shopping/tags` for counters).
 - Remove any dependency on `/v1/shopping/top`; shopping entries are no longer published through the KindleHome index.
+- Treat `currency` as the fixed value `MXN` and format `price_minor` as Mexican centavos.
 - Existing JSON fields and write semantics are unchanged, so CRUD and bulk clients need no changes.
+
+### Migration for operators
+
+- Remove `SHOPPING_CURRENCY` from deployments; it is no longer read.
+- Existing `price_minor` values are relabeled as `MXN` on load. The server does not convert amounts; convert or reset the data if the stored numbers were entered in another currency.
 
 ## 1.8.0 — 2026-11-28
 
