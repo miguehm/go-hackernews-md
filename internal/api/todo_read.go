@@ -189,7 +189,8 @@ func (h *TodoHandler) Tags(w http.ResponseWriter, r *http.Request) {
 	limit := parseLimitParam(r, todoDefaultLimit, todoMaxLimit)
 	offset := parseOffset(r)
 	start, end := pageBounds(len(allTags), offset, limit)
-	tags := append([]todo.TagCount(nil), allTags[start:end]...)
+	tags := make([]todo.TagCount, 0, end-start)
+	tags = append(tags, allTags[start:end]...)
 	hasMore := end < len(allTags)
 	resp := struct {
 		SchemaVersion int             `json:"schema_version"`

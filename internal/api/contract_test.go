@@ -176,6 +176,27 @@ func TestResponsesMatchOpenAPIContract(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) { run(t, h, tc) })
 	}
+
+	// The main router already has tasks (created by the cases above), so an
+	// empty store is needed to exercise the "tags": [] invariant. A null array
+	// fails response validation against TodoTagsResponse.
+	emptyTodos, err := todo.NewStore(filepath.Join(t.TempDir(), "empty-todos.json"), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := NewRouter(RouterDeps{
+		HN: hn, Todos: emptyTodos, APIKeys: []string{"secret"},
+		Logger: slog.New(slog.NewJSONHandler(io.Discard, nil)),
+	})
+	for _, tc := range []contractCase{
+		{"tags empty", http.MethodGet, "/todos/tags", "", auth, 200},
+		{"todos empty", http.MethodGet, "/todos", "", auth, 200},
+		{"todos all empty", http.MethodGet, "/todos?status=all", "", auth, 200},
+		{"todos top empty", http.MethodGet, "/todos/top?tags=true", "", auth, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) { run(t, empty, tc) })
+	}
+
 	t.Run("warming up", func(t *testing.T) {
 		run(t, warming, contractCase{"warming", http.MethodGet, "/top", "", auth, 503})
 	})
