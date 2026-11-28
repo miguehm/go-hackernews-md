@@ -7,11 +7,10 @@ import (
 	"testing"
 
 	"hnmd/internal/shopping"
-	"hnmd/internal/store"
 )
 
-func TestShoppingIndexCacheFiltersAndMarkdown(t *testing.T) {
-	st, h := newShoppingRouter(t, true, nil)
+func TestShoppingIndexCacheAndFilters(t *testing.T) {
+	_, h := newShoppingRouter(t, true, nil)
 	create := func(body string) {
 		t.Helper()
 		rr := doShoppingRequest(t, h, testRequest{method: http.MethodPost, path: "/v1/shopping/items", body: body, headers: jsonHeaders()})
@@ -113,41 +112,5 @@ func TestShoppingIndexCacheFiltersAndMarkdown(t *testing.T) {
 	}
 	if tagsBody.Untagged.Total != 2 {
 		t.Fatalf("untagged = %+v", tagsBody.Untagged)
-	}
-
-	head := doShoppingRequest(t, h, testRequest{method: http.MethodHead, path: "/v1/shopping.md"})
-	if head.Code != http.StatusOK || head.Body.Len() != 0 {
-		t.Fatalf("HEAD = %d, body = %q", head.Code, head.Body.String())
-	}
-	if head.Header().Get("Content-Length") == "" || head.Header().Get("Content-Disposition") != `inline; filename="shopping.md"` {
-		t.Fatalf("HEAD headers = %+v", head.Header())
-	}
-	if got := head.Header().Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("HEAD Cache-Control = %q", got)
-	}
-
-	tagMarkdown := doShoppingRequest(t, h, testRequest{method: http.MethodGet, path: "/v1/shopping/tags/frescos.md"})
-	if tagMarkdown.Code != http.StatusOK || !strings.Contains(tagMarkdown.Body.String(), "# Compra — #frescos") {
-		t.Fatalf("tag markdown = %d, body = %s", tagMarkdown.Code, tagMarkdown.Body)
-	}
-	if strings.Contains(tagMarkdown.Body.String(), "Patatas #frescos") {
-		t.Fatalf("tag markdown repeats filtered tag: %s", tagMarkdown.Body)
-	}
-
-	top := doShoppingRequest(t, h, testRequest{method: http.MethodGet, path: "/v1/shopping/top?tags=true"})
-	if top.Code != http.StatusOK {
-		t.Fatalf("top = %d", top.Code)
-	}
-	var topBody struct {
-		Items []store.IndexItem `json:"items"`
-	}
-	if err := json.NewDecoder(top.Body).Decode(&topBody); err != nil {
-		t.Fatal(err)
-	}
-	if len(topBody.Items) < 2 || topBody.Items[0].ID != "shopping" || topBody.Items[0].Type != "shopping" {
-		t.Fatalf("top items = %+v", topBody.Items)
-	}
-	if _, ok := st.Get("a"); !ok {
-		t.Fatal("store lost item a")
 	}
 }

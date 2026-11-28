@@ -2,7 +2,6 @@ package api
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -85,23 +84,6 @@ func writeShoppingRevisionConflict(w http.ResponseWriter, current int) {
 	writeErrorWith(w, http.StatusPreconditionFailed, "revision_conflict", "shopping item revision does not match", errorOptions{
 		currentRevision: &current,
 	})
-}
-
-func (h *ShoppingHandler) writeShoppingMarkdown(w http.ResponseWriter, r *http.Request, markdown, filename string) {
-	lastModified := h.store.LastModified()
-	if lastModified.IsZero() {
-		lastModified = time.Now().UTC()
-	}
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Length", strconv.Itoa(len(markdown)))
-	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", filename))
-	w.Header().Set("ETag", etagFor([]byte(markdown)))
-	w.Header().Set("Last-Modified", lastModified.UTC().Format(http.TimeFormat))
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodGet {
-		_, _ = w.Write([]byte(markdown)) //nolint:gosec // G705: text/markdown with nosniff, never rendered as HTML
-	}
 }
 
 func (h *ShoppingHandler) shoppingCurrency() string {

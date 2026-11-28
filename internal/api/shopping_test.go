@@ -399,10 +399,19 @@ func TestShoppingPagination(t *testing.T) {
 	if second.Code != http.StatusOK || second.Header().Get("ETag") == first.Header().Get("ETag") {
 		t.Fatalf("second page = %d, ETag = %q", second.Code, second.Header().Get("ETag"))
 	}
+}
 
-	tagHead := doShoppingRequest(t, h, testRequest{method: http.MethodHead, path: "/v1/shopping/tags/a.md"})
-	if tagHead.Code != http.StatusOK || tagHead.Body.Len() != 0 || tagHead.Header().Get("Content-Length") == "" {
-		t.Fatalf("tag HEAD = %d, body = %q", tagHead.Code, tagHead.Body.String())
+func TestShoppingPresentationRoutesRemoved(t *testing.T) {
+	_, h := newShoppingRouter(t, true, nil)
+	for _, path := range []string{
+		"/v1/shopping.md",
+		"/v1/shopping/tags/frescos.md",
+		"/v1/shopping/top?tags=true",
+	} {
+		rr := doShoppingRequest(t, h, testRequest{method: http.MethodGet, path: path})
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("%s = %d, want 404", path, rr.Code)
+		}
 	}
 }
 

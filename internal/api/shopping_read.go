@@ -2,79 +2,10 @@ package api
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"strings"
-	"time"
 
 	"hnmd/internal/shopping"
-	"hnmd/internal/store"
 )
-
-// renderMarkdown renders items as of now, the request's single reference time,
-// so filters, counters and the header can never straddle midnight. Header
-// counters are scoped to the requested tag (all statuses), matching the
-// contract examples; the JSON indexes keep global counters.
-func (h *ShoppingHandler) renderMarkdown(items []shopping.Item, filter shopping.Filter, now time.Time) (string, bool) {
-	filtered := shopping.FilterItemsAt(items, filter, now)
-	headerItems := items
-	if filter.Tag != "" {
-		headerFilter := filter
-		headerFilter.Status = "all"
-		headerItems = shopping.FilterItemsAt(items, headerFilter, now)
-	}
-	counts := shopping.ComputeCountsWith(headerItems, shopping.CountOptions{Now: now, DueDays: filter.DueDays, Location: filter.Location})
-	totals := shopping.ComputeTotals(headerItems, h.shoppingCurrency())
-	generatedAt := displayTime(now, filter.Location)
-	truncated := false
-	for {
-		markdown := shopping.RenderMarkdown(filtered, shopping.RenderOptions{
-			Filter:      filter,
-			Counts:      counts,
-			Totals:      totals,
-			GeneratedAt: generatedAt,
-			Truncated:   truncated,
-		})
-		if len(markdown) <= h.maxMarkdown {
-			return markdown, truncated
-		}
-		if len(filtered) == 0 {
-			return shopping.RenderMarkdown(nil, shopping.RenderOptions{
-				Filter:      filter,
-				Counts:      counts,
-				Totals:      totals,
-				GeneratedAt: generatedAt,
-				Truncated:   true,
-			}), true
-		}
-		filtered = filtered[:len(filtered)-1]
-		truncated = true
-	}
-}
-
-func (h *ShoppingHandler) serveMarkdown(w http.ResponseWriter, r *http.Request, pathTag, filename string) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeShoppingMethodNotAllowed(w, "GET, HEAD")
-		return
-	}
-	filter, err := h.parseShoppingFilter(r)
-	if err != nil {
-		writeShoppingValidationError(w, err)
-		return
-	}
-	if pathTag != "" {
-		filter.Tag = pathTag
-	}
-	filter = filter.Normalized()
-	if !h.validateShoppingFilter(w, filter) {
-		return
-	}
-
-	items := h.store.Snapshot()
-	now := h.nowTime()
-	markdown, _ := h.renderMarkdown(items, filter, now)
-	h.writeShoppingMarkdown(w, r, markdown, filename)
-}
 
 func (h *ShoppingHandler) Index(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -166,21 +97,6 @@ func (h *ShoppingHandler) Index(w http.ResponseWriter, r *http.Request) {
 	h.writeShoppingIndexJSON(w, r, data, modified)
 }
 
-func (h *ShoppingHandler) Markdown(w http.ResponseWriter, r *http.Request) {
-	h.serveMarkdown(w, r, "", "shopping.md")
-}
-
-func (h *ShoppingHandler) TagsMarkdown(w http.ResponseWriter, r *http.Request) {
-	rawTag := r.PathValue("tag")
-	if !strings.HasSuffix(rawTag, ".md") {
-		writeShoppingError(w, http.StatusNotFound, "not_found", "Tag not found", "", "")
-		return
-	}
-	tag := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(rawTag, ".md")))
-	filename := "shopping-" + tag + ".md"
-	h.serveMarkdown(w, r, tag, filename)
-}
-
 func (h *ShoppingHandler) Tags(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeShoppingMethodNotAllowed(w, http.MethodGet)
@@ -253,108 +169,6 @@ func (h *ShoppingHandler) Tags(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.writeShoppingIndexJSON(w, r, data, modified)
-}
-
-func (h *ShoppingHandler) absoluteURL(r *http.Request, path string) string {
-	base := h.publicBaseURL
-	if base == "" {
-		scheme := "https"
-		if r.TLS == nil {
-			scheme = "http"
-		}
-		base = scheme + "://" + r.Host
-	}
-	return base + path
-}
-
-func (h *ShoppingHandler) Top(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeShoppingMethodNotAllowed(w, http.MethodGet)
-		return
-	}
-
-	location, err := parseShoppingTimezone(r, h.defaultLocation)
-	if err != nil {
-		writeShoppingValidationError(w, err)
-		return
-	}
-	items := h.store.Snapshot()
-	now := h.nowTime()
-	nowRFC3339 := now.UTC().Format(time.RFC3339)
-	open := shopping.FilterItemsAt(items, shopping.Filter{Status: "open", Location: location}, now)
-	updatedAt := nowRFC3339
-	if last := h.store.LastModified(); !last.IsZero() {
-		updatedAt = last.UTC().Format(time.RFC3339)
-	}
-
-	indexItems := make([]store.IndexItem, 0, 1+len(items))
-	markdownAll, _ := h.renderMarkdown(items, shopping.Filter{Status: "open", Location: location}, now)
-	indexItems = append(indexItems, h.topItem(r, "shopping", 1, fmt.Sprintf("Compra (%d pendientes)", len(open)), "/v1/shopping.md", "shopping.md", markdownAll, updatedAt))
-
-	if r.URL.Query().Get("tags") == "true" {
-		tagCounts, _, _ := shopping.ComputeTagCountsWith(items, shopping.CountOptions{Now: now, Location: location})
-		for _, tagCount := range tagCounts {
-			if tagCount.Open == 0 {
-				continue
-			}
-			path := "/v1/shopping/tags/" + tagCount.Tag + ".md"
-			filename := "shopping-" + tagCount.Tag + ".md"
-			filter := shopping.Filter{Tag: tagCount.Tag, Status: "open", Location: location}
-			markdown, _ := h.renderMarkdown(items, filter, now)
-			id := "shopping-tag-" + tagCount.Tag
-			indexItems = append(indexItems, h.topItem(r, id, len(indexItems)+1, fmt.Sprintf("#%s (%d pendientes)", tagCount.Tag, tagCount.Open), path, filename, markdown, updatedAt))
-		}
-	}
-
-	resp := store.IndexResponse{
-		SchemaVersion:          1,
-		GeneratedAt:            nowRFC3339,
-		NextRefreshAt:          nil,
-		RefreshIntervalSeconds: nil,
-		ReturnedCount:          len(indexItems),
-		Truncated:              false,
-		Items:                  indexItems,
-	}
-	data, _, err := marshalWithin(h.maxIndexBytes, &resp, func() bool {
-		if !dropLast(&resp.Items) {
-			return false
-		}
-		resp.ReturnedCount = len(resp.Items)
-		resp.Truncated = true
-		return true
-	})
-	if err != nil {
-		writeShoppingError(w, http.StatusInternalServerError, "internal_error", "failed to encode response", "", "")
-		return
-	}
-	writeShoppingJSON(w, http.StatusOK, data)
-}
-
-func (h *ShoppingHandler) topItem(r *http.Request, id string, rank int, title, contentPath, filename, markdown, updatedAt string) store.IndexItem {
-	contentType := "text/markdown; charset=utf-8"
-	contentURL := contentPath
-	hnURL := h.absoluteURL(r, contentPath)
-	length := len(markdown)
-	return store.IndexItem{
-		ID:                id,
-		Rank:              rank,
-		Type:              "shopping",
-		Title:             title,
-		HNURL:             hnURL,
-		URL:               nil,
-		By:                nil,
-		Score:             nil,
-		Descendants:       nil,
-		PublishedAt:       nil,
-		Domain:            nil,
-		ContentStatus:     store.StatusOK,
-		ContentError:      nil,
-		ContentURL:        &contentURL,
-		ContentType:       &contentType,
-		SuggestedFilename: &filename,
-		ContentLength:     &length,
-		UpdatedAt:         &updatedAt,
-	}
 }
 
 type shoppingFilterJSON struct {

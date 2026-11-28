@@ -42,7 +42,7 @@ func NewRouter(d RouterDeps) http.Handler {
 
 	hn := New(d.HN, DefaultWarmupRetryAfter)
 	todos := NewTodoHandlerWithLocation(d.Todos, d.PublicBaseURL, authEnabled || d.TodoAllowInsecureWrites, d.TodoLocation)
-	shoppingHandler := NewShoppingHandlerWithLocation(d.Shopping, d.PublicBaseURL, authEnabled || d.ShoppingAllowInsecureWrites, d.ShoppingLocation)
+	shoppingHandler := NewShoppingHandlerWithLocation(d.Shopping, authEnabled || d.ShoppingAllowInsecureWrites, d.ShoppingLocation)
 	status := NewStatusHandler(d.HN, d.Todos, d.Shopping, authEnabled, d.Version)
 
 	protect := func(h http.Handler) http.Handler { return h }
@@ -67,10 +67,7 @@ func NewRouter(d RouterDeps) http.Handler {
 		{"/v1/todos/tasks", todos.Tasks},
 		{"/v1/todos/tasks/{id}", todos.Task},
 		{"/v1/shopping", shoppingHandler.Index},
-		{"/v1/shopping.md", shoppingHandler.Markdown},
 		{"/v1/shopping/tags", shoppingHandler.Tags},
-		{"/v1/shopping/tags/{tag}", shoppingHandler.TagsMarkdown},
-		{"/v1/shopping/top", shoppingHandler.Top},
 		{"/v1/shopping/items", shoppingHandler.Items},
 		{"/v1/shopping/items/bulk", shoppingHandler.ItemsBulk},
 		{"/v1/shopping/items/{id}", shoppingHandler.Item},
