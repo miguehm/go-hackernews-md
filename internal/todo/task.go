@@ -10,13 +10,14 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 const (
 	MaxTags         = 10
 	MaxTagLength    = 32
-	MaxTextBytes    = 300
-	MaxTitleSize    = 200
+	MaxTextChars    = 300 // Unicode code points, per the OpenAPI maxLength contract
+	MaxTitleChars   = 200
 	MaxDetailsBytes = 1000
 
 	// DueDateLayout is the canonical, timezone-free wire format for deadlines.
@@ -28,7 +29,7 @@ const (
 var ErrNotFound = errors.New("task not found")
 var ErrTaskLimit = errors.New("task limit reached")
 
-const errTextLength = "text must be between 1 and 300 characters"
+var errTextLength = fmt.Sprintf("text must be between 1 and %d characters", MaxTextChars)
 
 var tagPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
@@ -243,7 +244,7 @@ func ParseText(text string, extra []string) (string, []string, error) {
 	if text == "" {
 		return "", nil, validationError("text", "text is required")
 	}
-	if len(text) > MaxTextBytes {
+	if utf8.RuneCountInString(text) > MaxTextChars {
 		return "", nil, validationError("text", errTextLength)
 	}
 
@@ -252,8 +253,8 @@ func ParseText(text string, extra []string) (string, []string, error) {
 	if title == "" {
 		return "", nil, validationError("text", "title is required")
 	}
-	if len(title) > MaxTitleSize {
-		return "", nil, validationError("text", fmt.Sprintf("title must be at most %d characters", MaxTitleSize))
+	if utf8.RuneCountInString(title) > MaxTitleChars {
+		return "", nil, validationError("text", fmt.Sprintf("title must be at most %d characters", MaxTitleChars))
 	}
 
 	tags, err := NormalizeTags(append(parsed, extra...))

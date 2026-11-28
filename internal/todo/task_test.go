@@ -10,6 +10,14 @@ import (
 var taskIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func TestParseText(t *testing.T) {
+	// 300 runes, but the normalized title is only 199: the internal spaces are
+	// collapsed by strings.Fields. This isolates the text limit from the title one.
+	multibyteAtLimit := strings.Repeat("ñ", 99) + strings.Repeat(" ", 102) + strings.Repeat("ñ", 99)
+	multibyteOverLimit := strings.Repeat("ñ", 100) + strings.Repeat(" ", 102) + strings.Repeat("ñ", 99)
+	multibyteTitle := strings.Repeat("ñ", 99) + " " + strings.Repeat("ñ", 99)
+	emojiAtLimit := strings.Repeat("🙂", 99) + strings.Repeat(" ", 102) + strings.Repeat("🙂", 99)
+	emojiTitle := strings.Repeat("🙂", 99) + " " + strings.Repeat("🙂", 99)
+
 	tests := []struct {
 		name     string
 		text     string
@@ -83,9 +91,27 @@ func TestParseText(t *testing.T) {
 		},
 		{
 			name:     "text too long",
-			text:     strings.Repeat("x", MaxTextBytes+1),
+			text:     strings.Repeat("x", MaxTextChars+1),
 			wantErr:  true,
 			errField: "text",
+		},
+		{
+			name:  "text at character limit with multibyte",
+			text:  multibyteAtLimit,
+			title: multibyteTitle,
+			tags:  []string{},
+		},
+		{
+			name:     "text over character limit with multibyte",
+			text:     multibyteOverLimit,
+			wantErr:  true,
+			errField: "text",
+		},
+		{
+			name:  "text at character limit with emoji",
+			text:  emojiAtLimit,
+			title: emojiTitle,
+			tags:  []string{},
 		},
 	}
 
@@ -144,13 +170,25 @@ func TestParseTextEdgeCases(t *testing.T) {
 	}{
 		{
 			name:  "title at limit",
-			text:  strings.Repeat("a", MaxTitleSize),
-			title: strings.Repeat("a", MaxTitleSize),
+			text:  strings.Repeat("a", MaxTitleChars),
+			title: strings.Repeat("a", MaxTitleChars),
 			tags:  []string{},
 		},
 		{
 			name:     "title too long",
-			text:     strings.Repeat("a", MaxTitleSize+1),
+			text:     strings.Repeat("a", MaxTitleChars+1),
+			errField: "text",
+			message:  "title must be at most 200 characters",
+		},
+		{
+			name:  "title at character limit with multibyte",
+			text:  strings.Repeat("ñ", MaxTitleChars),
+			title: strings.Repeat("ñ", MaxTitleChars),
+			tags:  []string{},
+		},
+		{
+			name:     "title over character limit with multibyte",
+			text:     strings.Repeat("ñ", MaxTitleChars+1),
 			errField: "text",
 			message:  "title must be at most 200 characters",
 		},
