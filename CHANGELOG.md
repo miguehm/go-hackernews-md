@@ -8,6 +8,40 @@
 - Task `text` (300) and `title` (200) limits are now counted in characters (Unicode code points), not bytes, matching the OpenAPI `maxLength` contract. Accented text and emoji are no longer rejected early.
 - Added contract-test cases for empty task lists so `null` arrays are caught by schema validation.
 
+## 1.8.0 — 2026-11-28
+
+Shopping list module. No existing endpoint changed shape.
+
+### Added
+
+- `/v1/shopping`, `/v1/shopping.md`, `/v1/shopping/tags`, `/v1/shopping/tags/{tag}.md` and `/v1/shopping/top` for JSON and Markdown views, with the same ETag/`304`, gzip, CORS, pagination and `X-Request-ID` behavior as todos.
+- `POST /v1/shopping/items`, `GET|PATCH|DELETE /v1/shopping/items/{id}`, `POST|PATCH /v1/shopping/items/bulk` and `DELETE /v1/shopping/purchased`.
+- Shopping items support `quantity`, `unit`, `price_minor`, server-wide `currency`, optional `due_date`, `purchased` and `purchased_at`.
+- Global `counts` and `totals` (`open_minor`, `purchased_minor`, `total_minor`, `unpriced_open`) in the shopping indexes.
+- Markdown grouped by the first tag (aisle), with a `## Sin etiqueta` section and a `## Comprados` section when `status` is not `open`.
+- `shopping_item_count` in `/v1/status`.
+- Configuration: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_CURRENCY`, `SHOPPING_TIMEZONE` and `SHOPPING_ALLOW_INSECURE_WRITES`.
+
+### Changed
+
+- `StatusResponse.shopping_item_count` is now a required field.
+- Shopping bulk operations are idempotent and intentionally do not use `If-Match`; individual `PATCH`/`DELETE` still require it.
+- The OpenAPI document is version `1.8.0`.
+
+### Migration for clients
+
+- Use `purchased`/`purchased_at` instead of `done`/`done_at` for shopping items.
+- `price_minor` is the total estimated line amount in the minimum unit of `currency`; `currency` is server-wide and read-only.
+- Send `If-Match` on individual shopping `PATCH`/`DELETE`; expect `428` when missing and `412` with `current_revision` when stale.
+- Treat bulk responses as idempotent: `unchanged` items keep their revision and `not_found` is not an HTTP error.
+- `GET /v1/shopping/top?tags=true` returns `type: "shopping"` with IDs `shopping` and `shopping-tag-<tag>`.
+
+### Migration for operators
+
+- Shopping items live in `SHOPPING_FILE` (default `<DATA_DIR>/shopping.json`) with a `.bak` copy. Only one server instance should write the file.
+- Set `SHOPPING_CURRENCY` before creating items if the default `EUR` is not correct; it is applied to the whole store on load.
+- When auth is disabled, shopping writes return `403` unless `SHOPPING_ALLOW_INSECURE_WRITES=true`.
+
 ## 1.7.0 — 2026-11-27
 
 Hardening release: security, observability, tooling and two contract bugs. No endpoint was removed or renamed.

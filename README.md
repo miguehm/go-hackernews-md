@@ -23,12 +23,13 @@ The scraper only fetches `http`/`https` URLs, follows at most 5 redirects, ignor
 - Optional bearer API key authentication
 - Index capped at 128 KiB, articles capped at 512 KiB
 - Todo module: JSON + Markdown views, flat `#tags`, optional due dates (`due_soon`/`overdue` filters), deterministic ordering
-- Persistent, atomic JSON store for tasks with `.bak` fallback
-- Conditional reads (`If-None-Match` → `304`) and gzip for `/v1/top`, articles, `/v1/todos` and `/v1/todos/tags`
-- Offset pagination for `/v1/top`, `/v1/todos` and `/v1/todos/tags`
-- Optimistic concurrency on task writes via mandatory `If-Match`
-- Idempotent task creation with a client-provided `id`
-- Configurable IANA timezone for due-date filtering and rendering
+- Shopping module: quantities, units, prices, totals, due dates, `purchased` state, bulk operations and Markdown grouped by aisle
+- Persistent, atomic JSON stores for tasks and shopping items, each with `.bak` fallback
+- Conditional reads (`If-None-Match` → `304`) and gzip for `/v1/top`, articles, `/v1/todos`, `/v1/todos/tags`, `/v1/shopping` and `/v1/shopping/tags`
+- Offset pagination for `/v1/top`, `/v1/todos`, `/v1/todos/tags`, `/v1/shopping` and `/v1/shopping/tags`
+- Optimistic concurrency on task and shopping-item writes via mandatory `If-Match`
+- Idempotent task and shopping-item creation with a client-provided `id`
+- Configurable IANA timezones for due-date filtering and rendering
 - `/v1/status` endpoint for readiness and snapshot metadata
 
 ## Architecture
@@ -37,8 +38,9 @@ The scraper only fetches `http`/`https` URLs, follows at most 5 redirects, ignor
 2. `internal/service` fetches top story IDs and items from the Hacker News API and processes them concurrently.
 3. `internal/scraper` fetches and extracts article HTML; `internal/markdown` converts HTML to Markdown and renders the final article header.
 4. `internal/store` keeps one immutable snapshot containing the metadata index and article bodies.
-5. `internal/api` serves `/v1/status`, `/v1/top`, `/v1/articles/{itemId}.md`, the todo endpoints under `/v1/todos*`, the deprecated `/top` alias, and `/health`; `api.NewRouter` registers the routes and the middleware chain.
+5. `internal/api` serves `/v1/status`, `/v1/top`, `/v1/articles/{itemId}.md`, the todo endpoints under `/v1/todos*`, the shopping endpoints under `/v1/shopping*`, the deprecated `/top` alias, and `/health`; `api.NewRouter` registers the routes and the middleware chain.
 6. `internal/todo` parses `#tags`, persists tasks in a JSON file and renders the Markdown views.
+7. `internal/shopping` persists shopping items and renders the aisle-grouped Markdown views.
 
 | Package | Responsibility |
 | --- | --- |
@@ -48,13 +50,14 @@ The scraper only fetches `http`/`https` URLs, follows at most 5 redirects, ignor
 | `internal/service` | Refresh cycle, concurrency, status mapping, retention, size limits |
 | `internal/store` | Index/article models and thread-safe snapshot access |
 | `internal/todo` | Task model, `#tag` parsing, JSON persistence, Markdown rendering |
+| `internal/shopping` | Shopping model, quantities/prices/totals, JSON persistence, Markdown rendering |
 | `internal/hn` | Hacker News Firebase API client |
 | `internal/scraper` | HTML fetch (timeouts/limits/content-type, SSRF guard) and readability extraction |
 | `internal/markdown` | HTML-to-Markdown conversion, article rendering, slug/filename helpers |
 
 ## Requirements
 
-- Go 1.27.3 (see `go.mod`)
+- Go 1.27.4 (see `go.mod`)
 
 ## Quickstart
 
@@ -73,11 +76,16 @@ curl -H "Authorization: Bearer <key>" http://localhost:8982/v1/todos.md
 curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
   -d '{"text":"Comprar leche #casa #urgente"}' \
   http://localhost:8982/v1/todos/tasks
+
+curl -H "Authorization: Bearer <key>" http://localhost:8982/v1/shopping.md
+curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"text":"Leche entera #frescos","quantity":2,"unit":"l","price_minor":240}' \
+  http://localhost:8982/v1/shopping/items
 ```
 
 ## Configuration
 
-All invalid strict variables are reported together at startup. Lenient variables (booleans, `TODO_MAX_TASKS`, `TODO_TIMEZONE`) fall back to their default and log a `configuration` warning.
+All invalid strict variables are reported together at startup. Lenient variables (booleans, `TODO_MAX_TASKS`, `TODO_TIMEZONE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_TIMEZONE`, `SHOPPING_CURRENCY`) fall back to their default and log a `configuration` warning.
 
 Environment variables read at startup:
 
@@ -96,16 +104,21 @@ Environment variables read at startup:
 | `TODO_TIMEZONE` | `UTC` | IANA timezone | Default timezone for todo `due_soon`/`overdue`, counts and rendering. Can be overridden per request with `tz`. Invalid values fall back to UTC with a warning. |
 | `TODO_MAX_TASKS` | `1000` | integer | Maximum number of stored tasks. Invalid values fall back to the default with a warning. |
 | `TODO_ALLOW_INSECURE_WRITES` | `false` | `true/false`, `1/0`, `yes/no`, `on/off` | Allow todo writes when `API_KEYS` is unset. Off by default. |
-| `PUBLIC_BASE_URL` | _(empty)_ | URL | Optional external base URL used for absolute `hn_url` values in `/v1/todos/top`. |
+| `SHOPPING_FILE` | `<DATA_DIR>/shopping.json` | path | JSON file used by the shopping store. A `.bak` copy is kept. |
+| `SHOPPING_TIMEZONE` | `TODO_TIMEZONE`/`UTC` | IANA timezone | Default timezone for shopping `due_soon`/`overdue`, counts, ordering and rendering. Falls back to `TODO_TIMEZONE`; invalid values warn and use that fallback. |
+| `SHOPPING_MAX_ITEMS` | `1000` | integer | Maximum number of stored shopping items. Invalid values fall back to the default with a warning. |
+| `SHOPPING_CURRENCY` | `EUR` | ISO 4217 (three uppercase letters) | Server-wide currency for `price_minor` and totals. Invalid values warn and fall back to `EUR`. |
+| `SHOPPING_ALLOW_INSECURE_WRITES` | `false` | `true/false`, `1/0`, `yes/no`, `on/off` | Allow shopping writes when `API_KEYS` is unset. Off by default. |
+| `PUBLIC_BASE_URL` | _(empty)_ | URL | Optional external base URL used for absolute `hn_url` values in `/v1/todos/top` and `/v1/shopping/top`. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` | Minimum log level. Invalid values cause startup failure. |
 | `LOG_FORMAT` | `json` | `json`, `text` | Log output format on stderr. Invalid values cause startup failure. |
+| `CORS_ORIGINS` | `web,http://localhost:5173,https://localhost,capacitor://localhost` | Comma-separated origins | Browser allowlist. Overrides the defaults when set; `*` is ignored. `OPTIONS` preflight is answered with `204` before auth. |
 
 ### Logging
 
 Logs are structured (`log/slog`) and written to stderr, as JSON by default. Every request produces one `request` line with `request_id`, `method`, `path`, `route` (the matched pattern), `status`, `bytes` and `duration_ms`. Server errors are logged at `ERROR`, warm-up `503`s at `WARN` and `/health` probes at `DEBUG`. A panic in a handler is turned into a `500 internal_error` JSON response and logged with its stack trace.
 
 Every response carries `X-Request-ID`. A valid incoming `X-Request-ID` (`[A-Za-z0-9._-]{1,64}`) is reused; otherwise the server generates one.
-| `CORS_ORIGINS` | `web,http://localhost:5173,https://localhost,capacitor://localhost` | Comma-separated origins | Browser allowlist. Overrides the defaults when set; `*` is ignored. `OPTIONS` preflight is answered with `204` before auth. |
 
 > **Security:** when authentication is enabled, run behind HTTPS so the bearer key is not exposed in transit. Keys are compared in constant time. If `API_KEYS` is unset, auth is disabled and a startup warning is logged.
 
@@ -257,18 +270,19 @@ curl -H "Authorization: Bearer <key>" https://hnmd.miguehm.com/v1/status
 ```json
 {
   "schema_version": 1,
-  "version": "1.5.0",
+  "version": "1.8.0",
   "auth_enabled": true,
   "ready": true,
   "snapshot_generated_at": "2026-11-22T14:00:00Z",
   "next_refresh_at": "2026-11-22T14:30:00Z",
   "refresh_interval_seconds": 1800,
   "todo_count": 10,
+  "shopping_item_count": 7,
   "server_time": "2026-11-22T14:10:00Z"
 }
 ```
 
-`ready` is `false` until the first Hacker News snapshot is available. The `snapshot_*` fields are omitted when no snapshot exists yet.
+`ready` is `false` until the first Hacker News snapshot is available. The `snapshot_*` fields are omitted when no snapshot exists yet. `shopping_item_count` is always present from 1.8.0.
 
 When the latest refresh failed, the response also includes `last_refresh_error` (`hn_unavailable` or `refresh_timeout`) and `last_refresh_error_at`. They are omitted after the next successful refresh, and they also appear during warm-up, so `ready: false` plus `last_refresh_error` means the first refresh is failing.
 
@@ -372,6 +386,56 @@ Writes require `API_KEYS`. If auth is disabled, write endpoints return `403` unl
 - **State:** completing a task sets `done_at`; reopening it clears `done_at`. Every change updates `updated_at` and increments `revision`; the `ETag` on task responses reflects that revision and must be sent as `If-Match` on the next write.
 - **Counts:** `counts` and `tags` in `GET /v1/todos` are global and ignore the `tag`/`status` filters; only `items` is filtered. They also include `due_soon` and `overdue`, computed with `due_days` (default 3) and today in the effective timezone (`tz` or `TODO_TIMEZONE`, default UTC).
 - **Truncation/pagination:** JSON indexes are paginated and trimmed from the tail when they exceed the size limits in [Configuration](#configuration); `truncated: true`, `has_more` and `next_offset` describe the result. The Markdown view is shortened and includes a visible `> Lista truncada.` note.
+
+### Shopping
+
+The shopping module lives under `/v1/shopping*` and uses the same transport semantics as todos: bearer auth, weak ETags on indexes, `304`, `If-Match` on individual writes, gzip, CORS and `X-Request-ID`. The canonical contract is in [`openapi.yaml`](./openapi.yaml).
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/v1/shopping?tag=&status=&due_days=&tz=` | JSON index with global counts, totals and tag counters |
+| `GET\|HEAD` | `/v1/shopping.md?tag=&status=&due_days=&tz=` | Markdown grouped by primary tag (aisle) |
+| `GET` | `/v1/shopping/tags?due_days=&tz=` | Tag counters, totals and untagged count |
+| `GET\|HEAD` | `/v1/shopping/tags/{tag}.md?status=&due_days=&tz=` | Flat Markdown for one tag |
+| `GET` | `/v1/shopping/top?tags=true` | KindleHome-compatible index with `type: "shopping"` items |
+| `POST` | `/v1/shopping/items` | Create item (idempotent with `id`) |
+| `GET` | `/v1/shopping/items/{id}` | Get item |
+| `PATCH` | `/v1/shopping/items/{id}` | Update item fields/state |
+| `DELETE` | `/v1/shopping/items/{id}` | Delete item (requires `If-Match`, returns `204` even if missing) |
+| `POST` | `/v1/shopping/items/bulk` | Create up to 100 items atomically |
+| `PATCH` | `/v1/shopping/items/bulk` | Mark up to 200 items as purchased/pending |
+| `DELETE` | `/v1/shopping/purchased?before=YYYY-MM-DD` | Clear purchased items |
+
+Each item has `quantity` (default `1`, three decimals max), an optional lowercase `unit`, an optional `price_minor` in the minimum unit of `SHOPPING_CURRENCY` and an optional `due_date`. `purchased` replaces `done`; changing it updates `purchased_at`.
+
+```bash
+curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"text":"Leche entera #frescos #urgente","quantity":2,"unit":"l","price_minor":240,"due_date":"2026-11-30"}' \
+  http://localhost:8982/v1/shopping/items
+```
+
+`counts`, `totals` and `tags` in `GET /v1/shopping` are global and ignore filters; only `items` is paginated. `totals` includes `open_minor`, `purchased_minor`, `total_minor` and `unpriced_open`, so items without a price are visible instead of being silently ignored.
+
+The Markdown groups pending items by their first tag (`## #frescos`), puts untagged items under `## Sin etiqueta`, and lists purchased items last under `## Comprados` when `status` is not `open`. The header shows pending/purchased counts, the estimated pending total, the number of unpriced pending items and the generation time. The tagged view is flat and omits the tag being filtered.
+
+Bulk creation is validated atomically: one invalid item rejects the whole batch with `field: items[N].<campo>`. Repeated IDs in the same batch are also rejected. Existing IDs are returned unchanged and counted in `existing_count`. Marking items purchased is idempotent; items already in the requested state appear in `unchanged` and do not increment `revision`.
+
+```bash
+curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"items":[{"text":"Detergente #limpieza","price_minor":899},{"text":"Pilas AAA"}]}' \
+  http://localhost:8982/v1/shopping/items/bulk
+
+curl -X PATCH -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"ids":["c1d2e3f4a5b6c7d8"],"purchased":true}' \
+  http://localhost:8982/v1/shopping/items/bulk
+
+curl -X DELETE -H "Authorization: Bearer <key>" \
+  'http://localhost:8982/v1/shopping/purchased?before=2026-12-01'
+```
+
+Individual `PATCH` and `DELETE` require `If-Match` with the current `ETag` (`"<revision>"`, `W/"<revision>"` or `*`). Missing header → `428 precondition_required`; stale revision → `412 revision_conflict` with `current_revision`. Bulk operations are the documented exception: they are idempotent and do not use `If-Match`.
+
+Writes require `API_KEYS`. If auth is disabled, shopping write endpoints return `403` unless `SHOPPING_ALLOW_INSECURE_WRITES=true`.
 
 ## Content status
 
@@ -482,6 +546,17 @@ make docker  # container image tagged with that version
 `internal/api/contract_test.go` drives the real router through every endpoint and validates each request and response against `openapi.yaml`, so a change in the handlers or in the contract that makes them disagree fails the tests.
 
 The Docker image embeds the version (`--build-arg VERSION=...`) and declares a `HEALTHCHECK` that runs `/server healthcheck`, which probes the local `/health` (sending the first API key when `PROTECT_HEALTH` is on) and exits `0` or `1`.
+
+## 1.8.0 changes
+
+- New shopping module under `/v1/shopping*`: JSON indexes, aisle-grouped Markdown, CRUD, bulk create/checkout and clear-purchased.
+- Shopping items support quantities, units, prices in a server-wide currency, due dates and `purchased`/`purchased_at`.
+- Global `counts`/`totals` and `unpriced_open`; conditional reads with weak ETags and `304`; `If-Match` on individual writes.
+- New configuration: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_CURRENCY`, `SHOPPING_TIMEZONE` and `SHOPPING_ALLOW_INSECURE_WRITES`.
+- `/v1/status` now includes the required `shopping_item_count`.
+- Docker persistence: mount a volume or bind mount at `/data`; the distroless image runs as `nonroot`, so a bind mount must be writable by that user (a named volume works out of the box).
+
+See [`CHANGELOG.md`](./CHANGELOG.md) for migration details.
 
 ## 1.7.0 changes
 

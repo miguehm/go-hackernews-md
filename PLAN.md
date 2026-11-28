@@ -1,6 +1,6 @@
 # Plan — hnmd 1.8.0 (módulo shopping)
 
-Estado: contrato 1.8.0 publicado en `openapi.yaml` (2026-11-28); implementación pendiente. Los planes 1.7.0, 1.6.0 y 1.5.0 se conservan más abajo como histórico.
+Estado: contrato 1.8.0 publicado en `openapi.yaml` (2026-11-28); implementación completada y verificada con tests automáticos. Los planes 1.7.0, 1.6.0 y 1.5.0 se conservan más abajo como histórico.
 
 ## Objetivo
 
@@ -31,54 +31,54 @@ Añadir un módulo hermano de `/todos` para listas de compras futuras, con la mi
 
 ### S1 — Dominio `internal/shopping`
 
-- [ ] `Item` con `id`, `title`, `tags`, `details`, `due_date`, `quantity`, `unit`, `price_minor`, `currency`, `purchased`, `created_at`, `updated_at`, `purchased_at`, `revision`.
-- [ ] `Store` file-based con escritura atómica, `LastModified()` monótono, `NewID()`, clone defensivo y límite de 1000 ítems.
-- [ ] Normalización: hashtags vía `todo.ParseText`, tags vía `todo.NormalizeTags`, `due_date` vía `todo.NormalizeDueDate`, `quantity` (3 decimales), `unit` y `price_minor`. Errores de validación con `Field` para `400`.
-- [ ] `FilterItems` / `SortItems` / `ComputeCounts` / `ComputeTagCounts` / `ComputeTotals` con el orden y los contadores definidos; `untagged` incluido.
-- [ ] Tests unitarios de normalización, límites, idempotencia por ID, revisiones, filtros, conteos y totales.
+- [x] `Item` con `id`, `title`, `tags`, `details`, `due_date`, `quantity`, `unit`, `price_minor`, `currency`, `purchased`, `created_at`, `updated_at`, `purchased_at`, `revision`.
+- [x] `Store` file-based con escritura atómica, `LastModified()` monótono, `NewID()`, clone defensivo y límite de 1000 ítems.
+- [x] Normalización: hashtags vía `todo.ParseText`, tags vía `todo.NormalizeTags`, `due_date` vía `todo.NormalizeDueDate`, `quantity` (3 decimales), `unit` y `price_minor`. Errores de validación con `Field` para `400`.
+- [x] `FilterItems` / `SortItems` / `ComputeCounts` / `ComputeTagCounts` / `ComputeTotals` con el orden y los contadores definidos; `untagged` incluido.
+- [x] Tests unitarios de normalización, límites, idempotencia por ID, revisiones, filtros, conteos y totales.
 
 ### S2 — Config y wiring
 
-- [ ] `internal/config`: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_CURRENCY`, `SHOPPING_TIMEZONE`, `SHOPPING_ALLOW_INSECURE_WRITES`.
-- [ ] `RouterDeps.Shopping` y creación del handler con `publicBaseURL`, location y `writesAllowed`.
-- [ ] Registrar en `api.NewRouter` todas las rutas del contrato; `/v1/shopping/items/bulk` antes que `/v1/shopping/items/{id}`.
-- [ ] `/status` añade `shopping_item_count`.
+- [x] `internal/config`: `SHOPPING_FILE`, `SHOPPING_MAX_ITEMS`, `SHOPPING_CURRENCY`, `SHOPPING_TIMEZONE`, `SHOPPING_ALLOW_INSECURE_WRITES`.
+- [x] `RouterDeps.Shopping` y creación del handler con `publicBaseURL`, location y `writesAllowed`.
+- [x] Registrar en `api.NewRouter` todas las rutas del contrato; `/v1/shopping/items/bulk` antes que `/v1/shopping/items/{id}`.
+- [x] `/status` añade `shopping_item_count`.
 
 ### S3 — Handler HTTP
 
-- [ ] `internal/api/shopping_handler.go`, `shopping_read.go`, `shopping_write.go`, `shopping_params.go`, `shopping_response.go`, espejo de los archivos `todo_*`.
-- [ ] `GET /shopping` y `/shopping/tags`: paginación, filtros, `generated_at` estable, `ETag` débil y `304`.
-- [ ] `GET/HEAD /shopping.md`, `GET/HEAD /shopping/tags/{tag}.md`: `Content-Length`, `Content-Disposition`, `no-store` y truncado a 512 KiB.
-- [ ] `GET /shopping/top`: mismo indexador que `/todos/top` con `type: shopping`.
-- [ ] CRUD individual: `200`/`201` idempotente, `404`, `412` con `current_revision`, `428`, `403`, `413`.
-- [ ] Masivas: alta atómica, marcado por IDs y vaciado de comprados, con los objetos de respuesta del contrato.
-- [ ] Errores con `ErrorResponse` (incluye `shopping_item_id`) y `Vary`/gzip heredados del middleware.
+- [x] `internal/api/shopping_handler.go`, `shopping_read.go`, `shopping_write.go`, `shopping_params.go`, `shopping_response.go`, espejo de los archivos `todo_*`.
+- [x] `GET /shopping` y `/shopping/tags`: paginación, filtros, `generated_at` estable, `ETag` débil y `304`.
+- [x] `GET/HEAD /shopping.md`, `GET/HEAD /shopping/tags/{tag}.md`: `Content-Length`, `Content-Disposition`, `no-store` y truncado a 512 KiB.
+- [x] `GET /shopping/top`: mismo indexador que `/todos/top` con `type: shopping`.
+- [x] CRUD individual: `200`/`201` idempotente, `404`, `412` con `current_revision`, `428`, `403`, `413`.
+- [x] Masivas: alta atómica, marcado por IDs y vaciado de comprados, con los objetos de respuesta del contrato.
+- [x] Errores con `ErrorResponse` (incluye `shopping_item_id`) y `Vary`/gzip heredados del middleware.
 
 ### S4 — Markdown
 
-- [ ] `internal/shopping/render.go`: `# Compra`, cabecera con pendientes/comprados/total/~sin precio/fecha, secciones `## #<tag>` y `## Sin etiqueta`, `## Comprados` solo con `status != open`.
-- [ ] Línea `- [ ] 2 kg Patatas #urgente — 2,40 € (vence YYYY-MM-DD)` con `details` indentado; vista por tag plana y sin repetir el tag filtrado.
-- [ ] Tests de render: vacío, sin tags, comprados, trimestre de precios, truncado y filtro por tag.
+- [x] `internal/shopping/render.go`: `# Compra`, cabecera con pendientes/comprados/total/~sin precio/fecha, secciones `## #<tag>` y `## Sin etiqueta`, `## Comprados` solo con `status != open`.
+- [x] Línea `- [ ] 2 kg Patatas #urgente — 2,40 € (vence YYYY-MM-DD)` con `details` indentado; vista por tag plana y sin repetir el tag filtrado.
+- [x] Tests de render: vacío, sin tags, comprados, formato de precios, truncado y filtro por tag.
 
 ### S5 — Tests de contrato y regresión
 
-- [ ] Extender `internal/api/contract_test.go` con casos shopping: crear/recrear, `400`, `403`, `412`, `428`, índices, Markdown, HEAD, top, bulk y clear.
-- [ ] `shopping_cache_test.go`: ETag estable y `304`, cambio tras escritura, `private, no-cache` en índices y `no-store` en mutables.
-- [ ] `shopping_limits_test.go`: 100/200 IDs, 64 KiB de body, 1000 ítems, fechas y timezone inválidas.
-- [ ] Pasar `shopping_item_count` a `required` en `StatusResponse` y verificar que el contrato sigue verde.
-- [ ] Regresión: todos los tests de `/todos`, `/top` y artículos siguen pasando.
+- [x] Extender `internal/api/contract_test.go` con casos shopping: crear/recrear, `400`, `403`, `412`, `428`, índices, Markdown, HEAD, top, bulk y clear.
+- [x] `shopping_cache_test.go`: ETag estable y `304`, cambio tras escritura, `private, no-cache` en índices y `no-store` en mutables.
+- [x] `shopping_limits_test.go`: 100/200 IDs, 64 KiB de body, 1000 ítems, fechas y timezone inválidas.
+- [x] Pasar `shopping_item_count` a `required` en `StatusResponse` y verificar que el contrato sigue verde.
+- [x] Regresión: todos los tests de `/todos`, `/top` y artículos siguen pasando.
 
 ### S6 — Documentación
 
-- [ ] `README.md`: variables nuevas, ejemplos `curl` (alta, bulk, checkout, revalidación) y flujo KindleHome vía `/shopping/top`.
-- [ ] `CHANGELOG.md`: entrada 1.8.0 con notas para clientes (campos nuevos, `purchased`, `totals`, endpoints masivos).
-- [ ] Este `PLAN.md` actualizado al cerrar cada fase.
+- [x] `README.md`: variables nuevas, ejemplos `curl` (alta, bulk, checkout, revalidación) y flujo KindleHome vía `/shopping/top`.
+- [x] `CHANGELOG.md`: entrada 1.8.0 con notas para clientes (campos nuevos, `purchased`, `totals`, endpoints masivos).
+- [x] Este `PLAN.md` actualizado al cerrar cada fase.
 
 ### S7 — Verificación y entrega
 
-- [ ] `make check` (gofmt, vet, golangci-lint, `go test -race`, govulncheck).
-- [ ] Matriz manual `curl`: auth, paginación, `If-None-Match`/304, gzip, `If-Match`/412/428, idempotencia, bulk, clear y `HEAD`.
-- [ ] Build de la imagen Docker y arranque con `shopping.json` persistente.
+- [x] `make check` (gofmt, vet, golangci-lint, `go test -race`, govulncheck).
+- [x] Matriz manual `curl`: auth, paginación, `If-None-Match`/304, gzip, `If-Match`/412/428, idempotencia, bulk, clear y `HEAD`.
+- [x] Build de la imagen Docker y arranque con `shopping.json` persistente.
 
 ## Fuera de alcance
 
@@ -91,13 +91,13 @@ Añadir un módulo hermano de `/todos` para listas de compras futuras, con la mi
 ## Verificación
 
 - [x] Contrato 1.8.0 cargado por `kin-openapi` (`doc.Validate`) y `TestResponsesMatchOpenAPIContract` en verde (2026-11-28).
-- [ ] S1 — Dominio y tests unitarios.
-- [ ] S2 — Config y wiring.
-- [ ] S3 — Handler HTTP.
-- [ ] S4 — Markdown.
-- [ ] S5 — Contrato ampliado y regresión.
-- [ ] S6 — Documentación.
-- [ ] S7 — `make check`, matriz `curl` e imagen Docker.
+- [x] S1 — Dominio y tests unitarios.
+- [x] S2 — Config y wiring.
+- [x] S3 — Handler HTTP.
+- [x] S4 — Markdown.
+- [x] S5 — Contrato ampliado y regresión.
+- [x] S6 — Documentación.
+- [x] S7 — `make check`, matriz `curl` e imagen Docker.
 
 ## Criterios de aceptación
 
