@@ -19,20 +19,24 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("Load: %v", err)
 	}
 	want := Config{
-		Port:            "8982",
-		RefreshInterval: 30 * time.Minute,
-		ScrapeTimeout:   10 * time.Second,
-		HNTimeout:       10 * time.Second,
-		TopN:            20,
-		MaxConcurrency:  6,
-		MaxBodySize:     5 * 1024 * 1024,
-		CORSOrigins:     DefaultCORSOrigins,
-		DataDir:         "./data",
-		TodoFile:        filepath.Join("./data", "todos.json"),
-		TodoMaxTasks:    1000,
-		TodoLocation:    time.UTC,
-		LogLevel:        slog.LevelInfo,
-		LogFormat:       "json",
+		Port:             "8982",
+		RefreshInterval:  30 * time.Minute,
+		ScrapeTimeout:    10 * time.Second,
+		HNTimeout:        10 * time.Second,
+		TopN:             20,
+		MaxConcurrency:   6,
+		MaxBodySize:      5 * 1024 * 1024,
+		CORSOrigins:      DefaultCORSOrigins,
+		DataDir:          "./data",
+		TodoFile:         filepath.Join("./data", "todos.json"),
+		TodoMaxTasks:     1000,
+		TodoLocation:     time.UTC,
+		ShoppingFile:     filepath.Join("./data", "shopping.json"),
+		ShoppingMaxItems: 1000,
+		ShoppingCurrency: "EUR",
+		ShoppingLocation: time.UTC,
+		LogLevel:         slog.LevelInfo,
+		LogFormat:        "json",
 	}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Fatalf("cfg = %+v\nwant %+v", cfg, want)
@@ -44,22 +48,26 @@ func TestLoadDefaults(t *testing.T) {
 
 func TestLoadOverrides(t *testing.T) {
 	cfg, err := Load(envFrom(map[string]string{
-		"PORT":                       "9000",
-		"REFRESH_INTERVAL":           "5m",
-		"SCRAPE_TIMEOUT":             "3s",
-		"HN_TIMEOUT":                 "2s",
-		"TOP_N":                      "30",
-		"MAX_CONCURRENCY":            "12",
-		"API_KEYS":                   " k1 , ,k2 ",
-		"PROTECT_HEALTH":             "yes",
-		"CORS_ORIGINS":               "https://app.example",
-		"DATA_DIR":                   "/data",
-		"TODO_MAX_TASKS":             "50",
-		"TODO_ALLOW_INSECURE_WRITES": "on",
-		"TODO_TIMEZONE":              "America/Mexico_City",
-		"PUBLIC_BASE_URL":            "https://hnmd.example",
-		"LOG_LEVEL":                  "debug",
-		"LOG_FORMAT":                 "TEXT",
+		"PORT":                           "9000",
+		"REFRESH_INTERVAL":               "5m",
+		"SCRAPE_TIMEOUT":                 "3s",
+		"HN_TIMEOUT":                     "2s",
+		"TOP_N":                          "30",
+		"MAX_CONCURRENCY":                "12",
+		"API_KEYS":                       " k1 , ,k2 ",
+		"PROTECT_HEALTH":                 "yes",
+		"CORS_ORIGINS":                   "https://app.example",
+		"DATA_DIR":                       "/data",
+		"TODO_MAX_TASKS":                 "50",
+		"TODO_ALLOW_INSECURE_WRITES":     "on",
+		"TODO_TIMEZONE":                  "America/Mexico_City",
+		"SHOPPING_MAX_ITEMS":             "75",
+		"SHOPPING_CURRENCY":              "usd",
+		"SHOPPING_ALLOW_INSECURE_WRITES": "yes",
+		"SHOPPING_TIMEZONE":              "Europe/Madrid",
+		"PUBLIC_BASE_URL":                "https://hnmd.example",
+		"LOG_LEVEL":                      "debug",
+		"LOG_FORMAT":                     "TEXT",
 	}))
 	if err != nil {
 		t.Fatalf("Load: %v", err)
@@ -75,6 +83,9 @@ func TestLoadOverrides(t *testing.T) {
 	}
 	if cfg.TodoFile != filepath.Join("/data", "todos.json") || cfg.TodoLocation.String() != "America/Mexico_City" {
 		t.Fatalf("todo fields = %q, %v", cfg.TodoFile, cfg.TodoLocation)
+	}
+	if cfg.ShoppingFile != filepath.Join("/data", "shopping.json") || cfg.ShoppingMaxItems != 75 || cfg.ShoppingCurrency != "USD" || !cfg.ShoppingAllowInsecureWrites || cfg.ShoppingLocation.String() != "Europe/Madrid" {
+		t.Fatalf("shopping fields = %q, %d, %q, %v, %v", cfg.ShoppingFile, cfg.ShoppingMaxItems, cfg.ShoppingCurrency, cfg.ShoppingAllowInsecureWrites, cfg.ShoppingLocation)
 	}
 	if cfg.LogLevel != slog.LevelDebug || cfg.LogFormat != "text" || len(cfg.Warnings) != 0 {
 		t.Fatalf("log fields = %v %q, warnings %v", cfg.LogLevel, cfg.LogFormat, cfg.Warnings)
@@ -112,6 +123,24 @@ func TestLoadLenientValuesWarn(t *testing.T) {
 	}
 	if cfg.TodoMaxTasks != 1000 || cfg.ProtectHealth || cfg.TodoLocation != time.UTC {
 		t.Fatalf("lenient defaults = %+v", cfg)
+	}
+	if len(cfg.Warnings) != 3 {
+		t.Fatalf("warnings = %v, want 3", cfg.Warnings)
+	}
+}
+
+func TestShoppingLenientFallbacks(t *testing.T) {
+	cfg, err := Load(envFrom(map[string]string{
+		"TODO_TIMEZONE":      "America/Mexico_City",
+		"SHOPPING_TIMEZONE":  "Mars/Base",
+		"SHOPPING_CURRENCY":  "euro",
+		"SHOPPING_MAX_ITEMS": "lots",
+	}))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ShoppingLocation.String() != "America/Mexico_City" || cfg.ShoppingCurrency != "EUR" || cfg.ShoppingMaxItems != 1000 {
+		t.Fatalf("shopping fallbacks = %v, %q, %d", cfg.ShoppingLocation, cfg.ShoppingCurrency, cfg.ShoppingMaxItems)
 	}
 	if len(cfg.Warnings) != 3 {
 		t.Fatalf("warnings = %v, want 3", cfg.Warnings)

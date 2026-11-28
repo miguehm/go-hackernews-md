@@ -40,12 +40,17 @@ type Config struct {
 	ProtectHealth bool
 	CORSOrigins   []string
 
-	DataDir                 string
-	TodoFile                string
-	TodoMaxTasks            int
-	TodoAllowInsecureWrites bool
-	TodoLocation            *time.Location
-	PublicBaseURL           string
+	DataDir                     string
+	TodoFile                    string
+	TodoMaxTasks                int
+	TodoAllowInsecureWrites     bool
+	TodoLocation                *time.Location
+	ShoppingFile                string
+	ShoppingMaxItems            int
+	ShoppingCurrency            string
+	ShoppingAllowInsecureWrites bool
+	ShoppingLocation            *time.Location
+	PublicBaseURL               string
 
 	LogLevel  slog.Level
 	LogFormat string
@@ -70,25 +75,30 @@ type loader struct {
 func Load(getenv func(string) string) (Config, error) {
 	l := &loader{getenv: getenv}
 	cfg := Config{
-		Port:                    l.str("PORT", "8982"),
-		RefreshInterval:         l.duration("REFRESH_INTERVAL", "30m"),
-		ScrapeTimeout:           l.duration("SCRAPE_TIMEOUT", "10s"),
-		HNTimeout:               l.duration("HN_TIMEOUT", "10s"),
-		TopN:                    l.intRange("TOP_N", 20, 1, maxTopN),
-		MaxConcurrency:          l.intRange("MAX_CONCURRENCY", 6, 1, maxConcurrencyCap),
-		MaxBodySize:             5 * 1024 * 1024,
-		APIKeys:                 ParseList(l.getenv("API_KEYS")),
-		ProtectHealth:           l.boolean("PROTECT_HEALTH", false),
-		CORSOrigins:             ParseCORSOrigins(l.getenv("CORS_ORIGINS")),
-		DataDir:                 l.str("DATA_DIR", "./data"),
-		TodoMaxTasks:            l.lenientInt("TODO_MAX_TASKS", 1000),
-		TodoAllowInsecureWrites: l.boolean("TODO_ALLOW_INSECURE_WRITES", false),
-		TodoLocation:            l.location("TODO_TIMEZONE"),
-		PublicBaseURL:           l.getenv("PUBLIC_BASE_URL"),
-		LogLevel:                l.logLevel("LOG_LEVEL"),
-		LogFormat:               l.logFormat("LOG_FORMAT"),
+		Port:                        l.str("PORT", "8982"),
+		RefreshInterval:             l.duration("REFRESH_INTERVAL", "30m"),
+		ScrapeTimeout:               l.duration("SCRAPE_TIMEOUT", "10s"),
+		HNTimeout:                   l.duration("HN_TIMEOUT", "10s"),
+		TopN:                        l.intRange("TOP_N", 20, 1, maxTopN),
+		MaxConcurrency:              l.intRange("MAX_CONCURRENCY", 6, 1, maxConcurrencyCap),
+		MaxBodySize:                 5 * 1024 * 1024,
+		APIKeys:                     ParseList(l.getenv("API_KEYS")),
+		ProtectHealth:               l.boolean("PROTECT_HEALTH", false),
+		CORSOrigins:                 ParseCORSOrigins(l.getenv("CORS_ORIGINS")),
+		DataDir:                     l.str("DATA_DIR", "./data"),
+		TodoMaxTasks:                l.lenientInt("TODO_MAX_TASKS", 1000),
+		TodoAllowInsecureWrites:     l.boolean("TODO_ALLOW_INSECURE_WRITES", false),
+		TodoLocation:                l.location("TODO_TIMEZONE"),
+		ShoppingMaxItems:            l.lenientInt("SHOPPING_MAX_ITEMS", 1000),
+		ShoppingCurrency:            l.currency("SHOPPING_CURRENCY", "EUR"),
+		ShoppingAllowInsecureWrites: l.boolean("SHOPPING_ALLOW_INSECURE_WRITES", false),
+		PublicBaseURL:               l.getenv("PUBLIC_BASE_URL"),
+		LogLevel:                    l.logLevel("LOG_LEVEL"),
+		LogFormat:                   l.logFormat("LOG_FORMAT"),
 	}
 	cfg.TodoFile = l.str("TODO_FILE", filepath.Join(cfg.DataDir, "todos.json"))
+	cfg.ShoppingFile = l.str("SHOPPING_FILE", filepath.Join(cfg.DataDir, "shopping.json"))
+	cfg.ShoppingLocation = l.locationFallback("SHOPPING_TIMEZONE", cfg.TodoLocation)
 	cfg.Warnings = l.warnings
 	if len(l.errs) > 0 {
 		return Config{}, errors.Join(l.errs...)
@@ -182,6 +192,35 @@ func (l *loader) location(key string) *time.Location {
 		return time.UTC
 	}
 	return loc
+}
+
+func (l *loader) locationFallback(key string, fallback *time.Location) *time.Location {
+	if fallback == nil {
+		fallback = time.UTC
+	}
+	raw := strings.TrimSpace(l.getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	loc, err := time.LoadLocation(raw)
+	if err != nil {
+		l.warn("invalid %s %q (%v), using %s", key, raw, err, fallback.String())
+		return fallback
+	}
+	return loc
+}
+
+func (l *loader) currency(key, def string) string {
+	raw := strings.TrimSpace(l.getenv(key))
+	if raw == "" {
+		return def
+	}
+	value := strings.ToUpper(raw)
+	if len(value) != 3 || value[0] < 'A' || value[0] > 'Z' || value[1] < 'A' || value[1] > 'Z' || value[2] < 'A' || value[2] > 'Z' {
+		l.warn("invalid %s %q, using %s", key, raw, def)
+		return def
+	}
+	return value
 }
 
 func (l *loader) logLevel(key string) slog.Level {
