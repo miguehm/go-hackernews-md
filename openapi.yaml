@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: hnmd API — KindleHome (file-based)
-  version: 1.8.0
+  version: 1.9.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -80,8 +80,9 @@ info:
       primero agrupa por pasillo), `quantity`/`unit`, `price_minor` en la
       unidad mínima de la moneda del servidor y `due_date` opcional.
     - `purchased` sustituye a `done`; `purchased_at` registra el momento.
-    - `GET /shopping` devuelve JSON; `GET /shopping.md` devuelve Markdown
-      agrupado por tag primario, con cantidades, precios y total estimado.
+    - `GET /shopping` devuelve JSON con cantidades, precios y totales.
+    - La representación Markdown (`/shopping.md`) y el índice `/shopping/top`
+      se retiraron en 1.9.0; el cliente pinta la lista desde el JSON.
     - `totals` suma solo los ítems con precio; `unpriced_open` indica cuántos
       pendientes no tienen precio. La moneda se configura con
       `SHOPPING_CURRENCY` (default `EUR`).
@@ -117,10 +118,6 @@ tags:
     description: Índice de tareas compatible con KindleHome
   - name: shopping
     description: CRUD y consulta de la lista de compras
-  - name: shopping-content
-    description: Markdown de compras para KindleHome/KOReader
-  - name: shopping-index
-    description: Índice de compras compatible con KindleHome
 
 paths:
   /status:
@@ -148,7 +145,7 @@ paths:
                 ready:
                   value:
                     schema_version: 1
-                    version: 1.8.0
+                    version: 1.9.0
                     auth_enabled: true
                     ready: true
                     snapshot_generated_at: '2026-11-22T14:00:00Z'
@@ -1022,45 +1019,6 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
-  /shopping.md:
-    get:
-      tags: [shopping-content]
-      operationId: downloadShoppingMarkdown
-      summary: Lista de compras en Markdown
-      description: |
-        Markdown para KindleHome/KOReader. Es mutable: el cliente debe
-        re-descargarlo en cada refresco. Agrupa por tag primario, muestra
-        cantidad/unidad, precio y fecha límite, y añade una sección de
-        comprados cuando `status` no es `open`.
-      parameters:
-        - $ref: '#/components/parameters/TagQuery'
-        - $ref: '#/components/parameters/ShoppingStatusQuery'
-        - $ref: '#/components/parameters/DueDaysQuery'
-        - $ref: '#/components/parameters/TimezoneQuery'
-      responses:
-        '200':
-          $ref: '#/components/responses/ShoppingMarkdown'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        default:
-          $ref: '#/components/responses/Error'
-    head:
-      tags: [shopping-content]
-      operationId: headShoppingMarkdown
-      summary: Consulta disponibilidad y tamaño sin descargar el cuerpo
-      parameters:
-        - $ref: '#/components/parameters/TagQuery'
-        - $ref: '#/components/parameters/ShoppingStatusQuery'
-        - $ref: '#/components/parameters/DueDaysQuery'
-        - $ref: '#/components/parameters/TimezoneQuery'
-      responses:
-        '200':
-          $ref: '#/components/responses/ShoppingMarkdownHead'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        default:
-          $ref: '#/components/responses/Error'
-
   /shopping/tags:
     get:
       tags: [shopping]
@@ -1141,119 +1099,6 @@ paths:
                     next_offset: null
         '304':
           $ref: '#/components/responses/NotModified'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        default:
-          $ref: '#/components/responses/Error'
-
-  /shopping/tags/{tag}.md:
-    parameters:
-      - $ref: '#/components/parameters/TagPath'
-    get:
-      tags: [shopping-content]
-      operationId: downloadShoppingTagMarkdown
-      summary: Markdown de compras filtrado por tag
-      description: |
-        Lista plana de ítems que contienen el tag. No agrupa por tag primario.
-        Si el tag no existe, devuelve 200 con un listado vacío.
-      parameters:
-        - $ref: '#/components/parameters/ShoppingStatusQuery'
-        - $ref: '#/components/parameters/DueDaysQuery'
-        - $ref: '#/components/parameters/TimezoneQuery'
-      responses:
-        '200':
-          $ref: '#/components/responses/ShoppingTagMarkdown'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        default:
-          $ref: '#/components/responses/Error'
-    head:
-      tags: [shopping-content]
-      operationId: headShoppingTagMarkdown
-      summary: Consulta disponibilidad y tamaño sin descargar el cuerpo
-      parameters:
-        - $ref: '#/components/parameters/ShoppingStatusQuery'
-        - $ref: '#/components/parameters/DueDaysQuery'
-        - $ref: '#/components/parameters/TimezoneQuery'
-      responses:
-        '200':
-          $ref: '#/components/responses/ShoppingTagMarkdownHead'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        default:
-          $ref: '#/components/responses/Error'
-
-  /shopping/top:
-    get:
-      tags: [shopping-index]
-      operationId: getShoppingTopIndex
-      summary: Índice de compras compatible con KindleHome
-      description: |
-        Mismo esquema que `GET /top`. Los ítems tienen `type: "shopping"`.
-        Incluye un ítem "Compra"; con `tags=true`, añade un ítem por tag con
-        ítems pendientes. `hn_url` es absoluto; `content_url` es relativo a
-        `servers[0].url`.
-      parameters:
-        - $ref: '#/components/parameters/TopTagsQuery'
-        - $ref: '#/components/parameters/TimezoneQuery'
-      responses:
-        '200':
-          description: Índice obtenido
-          headers:
-            ETag:
-              $ref: '#/components/headers/ETag'
-            Cache-Control:
-              $ref: '#/components/headers/CacheControl'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HnIndexResponse'
-              examples:
-                default:
-                  value:
-                    schema_version: 1
-                    generated_at: '2026-11-28T10:00:00Z'
-                    next_refresh_at: null
-                    refresh_interval_seconds: null
-                    returned_count: 2
-                    truncated: false
-                    items:
-                      - id: shopping
-                        rank: 1
-                        type: shopping
-                        title: 'Compra (5 pendientes)'
-                        hn_url: 'https://hnmd.miguehm.com/v1/shopping.md'
-                        url: null
-                        by: null
-                        score: null
-                        descendants: null
-                        published_at: null
-                        domain: null
-                        content_status: ok
-                        content_error: null
-                        content_url: '/v1/shopping.md'
-                        content_type: 'text/markdown; charset=utf-8'
-                        suggested_filename: 'shopping.md'
-                        content_length: 1600
-                        updated_at: '2026-11-28T10:00:00Z'
-                      - id: shopping-tag-frescos
-                        rank: 2
-                        type: shopping
-                        title: '#frescos (2 pendientes)'
-                        hn_url: 'https://hnmd.miguehm.com/v1/shopping/tags/frescos.md'
-                        url: null
-                        by: null
-                        score: null
-                        descendants: null
-                        published_at: null
-                        domain: null
-                        content_status: ok
-                        content_error: null
-                        content_url: '/v1/shopping/tags/frescos.md'
-                        content_type: 'text/markdown; charset=utf-8'
-                        suggested_filename: 'shopping-frescos.md'
-                        content_length: 512
-                        updated_at: '2026-11-28T10:00:00Z'
         '401':
           $ref: '#/components/responses/Unauthorized'
         default:
@@ -1741,7 +1586,7 @@ components:
       schema:
         type: boolean
         default: false
-      description: Si es true, añade un ítem por tag con tareas o compras abiertas.
+      description: Si es true, añade un ítem por tag con tareas abiertas.
     ShoppingStatusQuery:
       in: query
       name: status
@@ -2103,130 +1948,6 @@ components:
               value:
                 error: forbidden
                 message: Writes require API_KEYS or SHOPPING_ALLOW_INSECURE_WRITES=true
-    ShoppingMarkdown:
-      description: Markdown generado
-      headers:
-        Content-Type:
-          description: Debe ser text/markdown con charset utf-8.
-          schema:
-            type: string
-            example: 'text/markdown; charset=utf-8'
-        Content-Length:
-          $ref: '#/components/headers/ContentLength'
-        Content-Disposition:
-          description: Pista de nombre de archivo.
-          schema:
-            type: string
-            example: 'inline; filename="shopping.md"'
-        ETag:
-          $ref: '#/components/headers/ETag'
-        Last-Modified:
-          $ref: '#/components/headers/LastModified'
-        Cache-Control:
-          $ref: '#/components/headers/CacheControl'
-      content:
-        text/markdown:
-          schema:
-            type: string
-            format: binary
-          examples:
-            default:
-              summary: Lista agrupada por pasillo
-              value: |
-                # Compra
-
-                > 5 pendientes · 2 comprados · ~18,40 € · 2 sin precio · 2026-11-28 10:00
-
-                ## #frescos
-                - [ ] 2 kg Patatas
-                - [ ] 1 Leche entera #urgente — 1,20 € (vence 2026-11-30)
-                  Llamar antes de ir
-
-                ## #limpieza
-                - [ ] 1 pack Detergente — 8,99 €
-
-                ## Sin etiqueta
-                - [ ] 1 Pilas AAA
-
-                ## Comprados
-                - [x] 1 Bote tomate frito — 1,10 €
-    ShoppingTagMarkdown:
-      description: Markdown filtrado por tag
-      headers:
-        Content-Type:
-          description: Debe ser text/markdown con charset utf-8.
-          schema:
-            type: string
-            example: 'text/markdown; charset=utf-8'
-        Content-Length:
-          $ref: '#/components/headers/ContentLength'
-        Content-Disposition:
-          description: Pista de nombre de archivo para la vista por tag.
-          schema:
-            type: string
-            example: 'inline; filename="shopping-frescos.md"'
-        ETag:
-          $ref: '#/components/headers/ETag'
-        Last-Modified:
-          $ref: '#/components/headers/LastModified'
-        Cache-Control:
-          $ref: '#/components/headers/CacheControl'
-      content:
-        text/markdown:
-          schema:
-            type: string
-            format: binary
-          examples:
-            default:
-              summary: Listado filtrado
-              value: |
-                # Compra — #frescos
-
-                > 2 pendientes · 0 comprados · ~3,60 € · 1 sin precio · 2026-11-28 10:00
-
-                - [ ] 2 kg Patatas
-                - [ ] 1 Leche entera #urgente — 1,20 € (vence 2026-11-30)
-    ShoppingMarkdownHead:
-      description: Disponible
-      headers:
-        Content-Type:
-          schema:
-            type: string
-            example: 'text/markdown; charset=utf-8'
-        Content-Length:
-          $ref: '#/components/headers/ContentLength'
-        Content-Disposition:
-          description: Pista de nombre de archivo.
-          schema:
-            type: string
-            example: 'inline; filename="shopping.md"'
-        ETag:
-          $ref: '#/components/headers/ETag'
-        Last-Modified:
-          $ref: '#/components/headers/LastModified'
-        Cache-Control:
-          $ref: '#/components/headers/CacheControl'
-    ShoppingTagMarkdownHead:
-      description: Disponible
-      headers:
-        Content-Type:
-          schema:
-            type: string
-            example: 'text/markdown; charset=utf-8'
-        Content-Length:
-          $ref: '#/components/headers/ContentLength'
-        Content-Disposition:
-          description: Pista de nombre de archivo para la vista por tag.
-          schema:
-            type: string
-            example: 'inline; filename="shopping-frescos.md"'
-        ETag:
-          $ref: '#/components/headers/ETag'
-        Last-Modified:
-          $ref: '#/components/headers/LastModified'
-        Cache-Control:
-          $ref: '#/components/headers/CacheControl'
-
   schemas:
     StatusResponse:
       type: object
@@ -2237,7 +1958,7 @@ components:
           example: 1
         version:
           type: string
-          example: 1.8.0
+          example: 1.9.0
         auth_enabled:
           type: boolean
           example: true
@@ -2298,15 +2019,15 @@ components:
         offset:
           type: integer
           minimum: 0
-          description: Presente en `/top`; ausente en `/todos/top` y `/shopping/top`.
+          description: Presente en `/top`; ausente en `/todos/top`.
         limit:
           type: integer
           minimum: 1
           maximum: 30
-          description: Presente en `/top`; ausente en `/todos/top` y `/shopping/top`.
+          description: Presente en `/top`; ausente en `/todos/top`.
         has_more:
           type: boolean
-          description: Presente en `/top`; ausente en `/todos/top` y `/shopping/top`.
+          description: Presente en `/top`; ausente en `/todos/top`.
         next_offset:
           type: integer
           nullable: true
@@ -2331,8 +2052,7 @@ components:
           type: string
           description: |
             Identificador estable del ítem. En /top coincide con `{itemId}`;
-            en /todos/top es `todos` o `todos-tag-<tag>`; en /shopping/top es
-            `shopping` o `shopping-tag-<tag>`.
+            en /todos/top es `todos` o `todos-tag-<tag>`.
           example: '42123456'
         rank:
           type: integer
@@ -2340,15 +2060,15 @@ components:
         type:
           type: string
           example: story
-          description: 'Tipo del ítem. En /top: story, ask, job, poll, ... En /todos/top: todo. En /shopping/top: shopping. No es un enum cerrado.'
+          description: 'Tipo del ítem. En /top: story, ask, job, poll, ... En /todos/top: todo. No es un enum cerrado.'
         title:
           type: string
         hn_url:
           type: string
           format: uri
           description: |
-            En /top es la URL del ítem en Hacker News; en /todos/top y
-            /shopping/top es la URL absoluta del Markdown correspondiente.
+            En /top es la URL del ítem en Hacker News; en /todos/top es la
+            URL absoluta del Markdown correspondiente.
         url:
           type: string
           format: uri
@@ -2394,9 +2114,9 @@ components:
           type: string
           nullable: true
           description: |
-            Ruta relativa a `servers[0].url` (ej. `/v1/articles/42123456.md`,
-            `/v1/todos.md` o `/v1/shopping.md`). El cliente rechaza URLs
-            absolutas, otros hosts y esquemas != https.
+            Ruta relativa a `servers[0].url` (ej. `/v1/articles/42123456.md`
+            o `/v1/todos.md`). El cliente rechaza URLs absolutas, otros hosts
+            y esquemas != https.
         content_type:
           type: string
           nullable: true

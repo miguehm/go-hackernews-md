@@ -141,11 +141,6 @@ func TestResponsesMatchOpenAPIContract(t *testing.T) {
 		{"patch shopping item", http.MethodPatch, "/shopping/items/s1", `{"purchased":true}`, with(map[string]string{"If-Match": `"1"`}), 200},
 		{"shopping", http.MethodGet, "/shopping?status=all", "", auth, 200},
 		{"shopping tags", http.MethodGet, "/shopping/tags", "", auth, 200},
-		{"shopping markdown", http.MethodGet, "/shopping.md", "", auth, 200},
-		{"shopping markdown head", http.MethodHead, "/shopping.md", "", auth, 200},
-		{"shopping tag markdown", http.MethodGet, "/shopping/tags/frescos.md", "", auth, 200},
-		{"shopping tag markdown head", http.MethodHead, "/shopping/tags/frescos.md", "", auth, 200},
-		{"shopping top", http.MethodGet, "/shopping/top?tags=true", "", auth, 200},
 		{"create shopping bulk", http.MethodPost, "/shopping/items/bulk", `{"items":[{"id":"b1","text":"Detergente #limpieza","price_minor":899},{"id":"b2","text":"Pilas AAA"}]}`, jsonAuth, 200},
 		{"update shopping bulk", http.MethodPatch, "/shopping/items/bulk", `{"ids":["b1","b2"],"purchased":true}`, jsonAuth, 200},
 		{"clear purchased", http.MethodDelete, "/shopping/purchased?before=2030-01-01", "", auth, 200},
@@ -223,8 +218,6 @@ func TestResponsesMatchOpenAPIContract(t *testing.T) {
 		{"todos top empty", http.MethodGet, "/todos/top?tags=true", "", auth, 200},
 		{"shopping empty", http.MethodGet, "/shopping?status=all", "", auth, 200},
 		{"shopping tags empty", http.MethodGet, "/shopping/tags", "", auth, 200},
-		{"shopping markdown empty", http.MethodGet, "/shopping.md", "", auth, 200},
-		{"shopping top empty", http.MethodGet, "/shopping/top?tags=true", "", auth, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) { run(t, empty, tc) })
 	}
