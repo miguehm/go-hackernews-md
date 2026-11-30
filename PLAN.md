@@ -1,3 +1,196 @@
+# Plan — hnmd 1.10.0 / 2.0.0 (auth con usuario/contraseña y JWT)
+
+Estado: contrato 1.10.0 publicado en `openapi.yaml` y validado con `kin-openapi`
+(2026-11-29). A1 (`internal/auth`), A2 (config/CLI/healthcheck) y A3 (endpoints
+y middleware dual) completadas y verificadas (2026-11-30). Implementación
+pendiente: A4–A7.
+
+## Objetivo
+
+Sustituir la API key fija por login con usuario y contraseña, emitiendo JWT de
+acceso y tokens de dispositivo, sin romper la compatibilidad con Kindle
+KOReader ni con la web/PWA (incluido el wrapper Capacitor).
+
+## Alcance y clientes
+
+- **Kindle KOReader:** `POST /auth/login` con `device=true` → JWT de dispositivo
+  de 90 días, guardado en el campo actual `hnmd_api_key`. Sin refresh y sin
+  guardar la contraseña. El token se puede generar desde la web/PWA o por CLI.
+- **Web/PWA + Capacitor:** login normal → access JWT de 1 h + refresh opaco de
+  30 d (7 d para web). Access en memoria; refresh en `SecureStorage` en nativo y
+  `localStorage` en navegador. Refresh single-flight en el wrapper de `fetch`.
+- **Android nativo (`2026-11-26-kh-android`):** deprecado. No entra en la
+  migración; el wrapper Capacitor usa el cliente web.
+- **Backend:** single-user. Los datos de tareas y compras siguen siendo
+  globales; no hay multi-tenant.
+
+Fuera de alcance: multi-usuario, OAuth device authorization flow, cookies
+`HttpOnly` para la web y permisos por usuario.
+
+## Decisiones
+
+- Login con `username`/`password`; hash bcrypt cost 12 (Argon2id como
+  alternativa). Comparación en tiempo constante y hash dummy para usuarios
+  inexistentes.
+- Access JWT HS256 con secreto de ≥32 bytes; `JWT_SECRET_OLD` para rotación.
+  Claims `iss`, `sub`, `aud`, `iat`, `nbf`, `exp`, `jti`, `sid`, `ver` y
+  `token_use`.
+- Refresh token opaco de 32 bytes, guardado hasheado en `auth.json`; rotación
+  con ventana de gracia de 60 s y revocación de familia ante reutilización.
+- Todos los tokens llevan `sid`; el middleware comprueba la sesión activa para
+  permitir logout y revocación por dispositivo. `ver` invalida todo al cambiar
+  la contraseña o ejecutar `logout-all`.
+- `auth.json` es la fuente de verdad de sesiones (permisos `0600`, escritura
+  atómica y `.bak`). Si se pierde, todas las sesiones quedan inválidas.
+- `GET /auth/config` público para que los clientes descubran si auth está
+  activa sin tener token.
+- `API_KEYS` sigue aceptándose en 1.10.0 (modo dual) y se elimina en 2.0.0.
+- `/health` queda público; `PROTECT_HEALTH` se retira en 2.0.0.
+- Rate limit de login por IP y por usuario, con `AUTH_TRUSTED_PROXIES` en CIDR
+  (no un booleano de confianza).
+- OpenAPI 1.10.0 es aditivo; 2.0.0 elimina `API_KEYS` y el modo legacy.
+
+## Modelo de tokens
+
+| Token | Formato | TTL | Estado | Revocación |
+| --- | --- | --- | --- | --- |
+| Access | JWT | 1 h | `sid`, `ver`, `token_use=access` | sesión `sid` + `ver` |
+| Refresh | Opaco | 30 d (web 7 d) | hash en `auth.json`, `sid` | rotación/borrado |
+| Device | JWT | 90 d | `sid`, `ver`, `token_use=device` | sesión `sid` + `ver` |
+
+El middleware valida firma, `exp`, `iss`, `aud`, `ver`, `sub` y que el `sid`
+siga activo. Un JWT con firma válida pero sesión revocada se rechaza.
+
+## Fases
+
+### A0 — Contrato y decisiones
+
+- [x] `openapi.yaml` 1.10.0: `/auth/config`, `/auth/login`, `/auth/refresh`,
+  `/auth/logout`, `/auth/logout-all`, `/auth/me`, `/auth/devices` y
+  `/auth/devices/{id}`.
+- [x] `bearerAuth` con `bearerFormat: JWT`; `security: []` en endpoints
+  públicos; `401`, `429`, `413` y `400` documentados.
+- [x] Schemas `AuthConfigResponse`, `LoginRequest/Response`,
+  `RefreshRequest/Response`, `LogoutRequest`, `MeResponse`,
+  `CreateDeviceRequest`, `DeviceTokenResponse`, `DeviceSession` y
+  `DeviceListResponse`.
+- [x] `ErrorResponse.error` amplía con `invalid_credentials`, `token_expired`,
+  `invalid_token`, `auth_disabled` y `rate_limited`.
+- [x] `CHANGELOG.md` y este `PLAN.md` actualizados.
+- [x] `kin-openapi` valida el documento y el contract test sigue verde.
+
+### A1 — `internal/auth`
+
+- [x] `password.go`: bcrypt cost 12 (o Argon2id), política 12–72 bytes, dummy
+  hash y comparación en tiempo constante.
+- [x] `token.go`: emisión/verificación JWT, claims, `sid`, `ver`,
+  `token_use`, `iss`/`aud` y leeway de 60 s.
+- [x] `session.go`: store `auth.json` con refresh hasheado, rotación,
+  gracia de 60 s, versión de credencial, revocación y límite de sesiones.
+- [x] `ratelimit.go`: límites por IP/usuario y parseo de proxies de confianza;
+  semáforo de bcrypt en `service.go`.
+- [x] Tests unitarios con reloj falso y persistencia atómica.
+
+### A2 — Config, CLI y healthcheck
+
+- [x] `internal/config`: `AUTH_MODE`, `AUTH_USERNAME`,
+  `AUTH_PASSWORD_HASH`, `JWT_SECRET`, `JWT_SECRET_OLD`, `JWT_ISSUER`,
+  `JWT_AUDIENCE`, `JWT_ACCESS_TTL`, `JWT_DEVICE_TTL`, `AUTH_REFRESH_TTL`,
+  `AUTH_WEB_REFRESH_TTL`, `AUTH_FILE`, `AUTH_TRUSTED_PROXIES` y `AUTH_MAX_CONCURRENT_PASSWORDS`.
+- [x] `AUTH_MODE=legacy|dual|jwt` con validación estricta y warnings claros.
+- [x] `hnmd hash-password` leyendo la contraseña por `stdin`.
+- [x] Separar `AuthRequired()` de `JWTAvailable()`.
+- [x] Corregir `healthcheck` para que no indexe `API_KEYS[0]` cuando el modo
+  sea JWT-only; `/health` público.
+- [x] Tests de configuración y del healthcheck sin panic.
+
+### A3 — Endpoints y middleware dual
+
+- [x] `internal/api/auth_handler.go`: login, refresh, logout, logout-all, me,
+  devices y config.
+- [x] `internal/api/auth_middleware.go`: JWT + API key legacy, `sid` activo,
+  `WWW-Authenticate`, contexto de usuario y `Cache-Control: no-store`.
+- [x] Router: rutas públicas de auth fuera del middleware protegido;
+  `auth/config` público.
+- [x] Rate limit de login/refresh con `429` y `Retry-After`.
+- [x] `AUTH_MODE=dual`: API key y JWT conviven.
+- [x] Tests de contrato para login, refresh, logout, me, devices, 401 y 429.
+
+### A4 — Web/PWA + Capacitor
+
+- [ ] `authStore`: access en memoria, refresh persistido y `login/refresh/logout`.
+- [ ] `secureStore`: sustituir `apiKey` por `refreshToken`; `baseUrl` se queda.
+- [ ] `client.ts`: refresh single-flight ante `401 token_expired`, reintento
+      único y logout si falla.
+- [ ] Onboarding/Settings: usuario/contraseña y “Dispositivos”.
+- [ ] CSP estricta y exclusión de `/auth/*` de la caché del service worker.
+- [ ] Tests de refresh concurrente y logout.
+
+### A5 — Kindle KOReader
+
+- [ ] Renombrar la etiqueta `hnmd_api_key` a “Device token” y actualizar la
+      ayuda; mantener la clave de configuración por compatibilidad.
+- [ ] Página “Dispositivos” en la web/PWA para crear y revocar tokens de
+      Kindle.
+- [ ] Documentar el flujo de pegado del token y el error de sesión expirada.
+- [ ] Opcional: diálogo “Sign in” que llame a `/auth/login` con `device=true`
+      y guarde solo el token.
+- [ ] Smoke test del plugin contra el backend dual.
+
+### A6 — Cierre 2.0.0
+
+- [ ] `AUTH_MODE=jwt` por defecto; eliminar `API_KEYS` y el modo legacy.
+- [ ] Eliminar `PROTECT_HEALTH` y el código de API keys.
+- [ ] Actualizar OpenAPI a 2.0.0, README, CHANGELOG y este PLAN.
+- [ ] Actualizar despliegue NixOS/Docker con secretos y `auth.json`.
+
+### A7 — Hardening y verificación
+
+- [ ] `logout-all`, cambio de contraseña y revocación por dispositivo probados.
+- [ ] Rotación de `JWT_SECRET` con `JWT_SECRET_OLD`.
+- [ ] Matriz de pruebas: Kindle, navegador, Capacitor y `curl`.
+- [ ] `go test ./...`, `go test -race ./...`, `make check` y validación OpenAPI.
+- [ ] Revisión de logs: ni contraseñas ni tokens.
+
+## Trunk-based development
+
+- `main` siempre desplegable. El contrato entra primero; la implementación
+  detrás de `AUTH_MODE=legacy`, luego `dual`, luego `jwt`.
+- Ramas de vida corta (`feat/auth-core`, `feat/auth-endpoints`, etc.) y PRs
+  pequeños; nada de una rama `auth` de semanas.
+- Cada PR actualiza `CHANGELOG.md` en `## Unreleased` y, si cambia el contrato,
+  `openapi.yaml` y sus tests.
+- Orden de despliegue: backend `dual` → web/PWA → Kindle → backend `jwt` →
+  eliminar legacy en 2.0.0.
+- `PLAN.md` lleva las fases; `CHANGELOG.md` lleva decisiones y notas de
+  migración.
+
+## Verificación
+
+- [x] OpenAPI 1.10.0 válido con `kin-openapi`.
+- [x] `TestResponsesMatchOpenAPIContract` verde tras el cambio de contrato.
+- [x] `go test ./...` y `go test -race ./...` (A1–A3).
+- [x] `make check` (A1–A3).
+- [ ] Matriz manual `curl`: login, refresh, logout, logout-all, device token,
+      401, 429, 413 y `auth/config`.
+- [ ] Matriz de clientes: Kindle, navegador y Capacitor.
+
+## Riesgos aceptados
+
+- `auth.json` es la fuente de verdad; si se pierde, todos los tokens quedan
+  inválidos (fail closed).
+- La web guarda el refresh en `localStorage`; se mitiga con CSP, rotación, TTL
+  corto y logout. Si web y API pasan a ser same-origin, se migra a cookie
+  `HttpOnly` + CSRF.
+- Kindle guarda el device JWT en texto plano, igual que hoy guarda la API key;
+  se mitiga con 90 d, nombre de dispositivo y revocación.
+- Single-instance: rate limit y sesiones en memoria. Varias réplicas exigirían
+  un store compartido.
+- Rotar `JWT_SECRET` sin `JWT_SECRET_OLD` invalida access tokens, pero no los
+  refresh; para revocar todo se usa `logout-all` o cambio de contraseña.
+
+---
+
 # Plan — hnmd 1.9.0 (shopping JSON-only)
 
 Estado: completado (2026-11-28). El módulo de compras deja de generar Markdown y de publicar `/shopping/top`; el plugin KOReader pinta la lista desde `/v1/shopping`.

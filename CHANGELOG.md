@@ -2,6 +2,75 @@
 
 ## Unreleased
 
+### Decisions
+
+- 2026-11-29 — Auth v2: login con usuario/contraseña + JWT. Kindle KOReader
+  usa un JWT de dispositivo de 90 días en `hnmd_api_key` (sin refresh); la
+  web/PWA y el wrapper Capacitor usan access de 1 h + refresh opaco de 30 días
+  (7 días para web). Todos los tokens llevan `sid` para revocación por
+  dispositivo y `ver` para invalidación global. `API_KEYS` queda deprecado y se
+  elimina en 2.0.0. La app Android nativa (`2026-11-26-kh-android`) queda
+  deprecada; el móvil soportado es el wrapper Capacitor del cliente web.
+
+### Added
+
+- A3: endpoints de autenticación cableados sobre `internal/auth`:
+  `GET /v1/auth/config`, `POST /v1/auth/login`, `POST /v1/auth/refresh`,
+  `POST /v1/auth/logout`, `POST /v1/auth/logout-all`, `GET /v1/auth/me`,
+  `GET|POST /v1/auth/devices` y `DELETE /v1/auth/devices/{id}`. El middleware
+  acepta JWT y, en modo dual, la API key legacy; el rate limit devuelve `429`
+  con `Retry-After`.
+- OpenAPI 1.10.0 define `GET /v1/auth/config`, `POST /v1/auth/login`,
+  `POST /v1/auth/refresh`, `POST /v1/auth/logout`,
+  `POST /v1/auth/logout-all`, `GET /v1/auth/me`, `GET|POST /v1/auth/devices`
+  y `DELETE /v1/auth/devices/{id}`.
+- Schemas `AuthConfigResponse`, `LoginRequest`, `LoginResponse`,
+  `RefreshRequest`, `RefreshResponse`, `LogoutRequest`, `MeResponse`,
+  `CreateDeviceRequest`, `DeviceTokenResponse`, `DeviceSession` y
+  `DeviceListResponse`.
+- `GET /v1/auth/config` es público y permite descubrir si la autenticación
+  está activa y qué métodos acepta antes de tener token.
+- Respuestas `401` con `invalid_credentials`, `token_expired` o
+  `invalid_token`; `429 rate_limited` con `Retry-After`; `413` para cuerpos de
+  login mayores de 4 KiB.
+
+### Internal
+
+- `internal/auth` (A1): hashing bcrypt con política 12–72 bytes y hash dummy,
+  emisión/validación JWT HS256 con `sid`/`ver`/`token_use`, store atómico
+  `auth.json` con refresh rotatorio y versión de credencial, y rate limiter
+  con parseo de proxies de confianza. Sin endpoints cableados todavía.
+- Configuración A2: `AUTH_MODE`, credenciales, `JWT_SECRET`/`JWT_SECRET_OLD`,
+  TTLs, `AUTH_FILE`, `AUTH_TRUSTED_PROXIES` y
+  `AUTH_MAX_CONCURRENT_PASSWORDS`; comando `hnmd hash-password`; healthcheck
+  sin dependencia de `API_KEYS[0]` en modo JWT-only. A3 cablea los endpoints.
+
+### Deprecated
+
+- `API_KEYS`: se sigue aceptando en el modo dual 1.10.0; se elimina en 2.0.0.
+- `PROTECT_HEALTH`: se retira en 2.0.0; `/health` queda público para que el
+  healthcheck del contenedor no dependa de credenciales.
+
+### Security
+
+- Plan: bcrypt cost 12 (o Argon2id), access JWT de 1 h, refresh opaco rotatorio
+  de 30 d, device JWT de 90 d, `sid` para logout/revocación por dispositivo,
+  `ver` para invalidación global, rate limit de login y
+  `Cache-Control: no-store` en respuestas de auth.
+- `auth.json` guarda solo hashes de refresh tokens y metadatos de sesión;
+  permisos `0600`, escritura atómica y `.bak`.
+
+### Migration for clients
+
+- **Kindle KOReader:** generar un device token desde la web/PWA y pegarlo en
+  `hnmd_api_key`; no hay refresh ni contraseña en el dispositivo. El campo se
+  mantiene por compatibilidad, aunque la etiqueta pasa a “Device token”.
+- **Web/PWA + Capacitor:** sustituir la API key por login. El access vive en
+  memoria; el refresh se guarda en `SecureStorage` (nativo) o `localStorage`
+  (web). Ante `401 token_expired`, refrescar una sola vez y reintentar.
+- **Android nativo:** deprecado; no se actualiza.
+- Durante 1.10.0 la API key actual sigue funcionando en modo dual.
+
 ### Fixed
 
 - `GET /v1/todos/tags` now returns `"tags": []` instead of `"tags": null` when there are no tags (empty store, all tasks untagged, or `offset` past the end), matching `TodoTagsResponse`.
