@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Breaking (2.0.0)
+
+- Tareas con un nivel de subtareas: `TodoTask` añade `parent_id`, `position`,
+  `children_total`, `children_open` y `children_done`. `parent_id: null`
+  identifica una raíz y una subtarea no puede tener hijos.
+- Orden manual persistente con `position`; `GET /v1/todos` y las vistas
+  Markdown usan `sort=position` por defecto. `sort=due` conserva el orden
+  anterior.
+- Nuevo `POST /v1/todos/tasks/{id}/move` con
+  `{"parent_id": <string|null>, "position": <integer>}`, `If-Match`, `428` y
+  `412`. `PATCH` ya no puede cambiar la jerarquía ni el orden.
+- `DELETE /v1/todos/tasks/{id}` devuelve `409 has_children` si la tarea tiene
+  subtareas; no hay borrado en cascada.
+- `schema_version` pasa a 2 en `/v1/todos`, `/v1/todos/tags` y el store. Los
+  ficheros `schema_version: 1` se migran sin pérdida de tareas al primer
+  guardado; un servidor 1.x no puede leer un fichero v2.
+- Los clientes deben dejar de reordenar localmente y honrar `position`; el
+  plugin y la web necesitan una actualización mayor para mostrar el árbol.
+- Para reconstruir el árbol, pedir `status=all` y agrupar por `parent_id`
+  respetando `position`. En respuestas filtradas, un `parent_id` ausente se
+  trata como raíz. Borrar una raíz exige borrar antes sus subtareas.
+
 ### Decisions
 
 - 2026-11-29 — Auth v2: login con usuario/contraseña + JWT. Kindle KOReader
@@ -9,11 +31,14 @@
   web/PWA y el wrapper Capacitor usan access de 1 h + refresh opaco de 30 días
   (7 días para web). Todos los tokens llevan `sid` para revocación por
   dispositivo y `ver` para invalidación global. `API_KEYS` queda deprecado y se
-  elimina en 2.0.0. La app Android nativa (`2026-11-26-kh-android`) queda
+  elimina en 3.0.0. La app Android nativa (`2026-11-26-kh-android`) queda
   deprecada; el móvil soportado es el wrapper Capacitor del cliente web.
 
 ### Added
 
+- Subtareas de un nivel y orden manual: `parent_id`, `position`, progreso
+  `children_*`, `POST /v1/todos/tasks/{id}/move`, render Markdown anidado,
+  migración v1→v2, `sort=position|due` y `409 has_children`.
 - A3: endpoints de autenticación cableados sobre `internal/auth`:
   `GET /v1/auth/config`, `POST /v1/auth/login`, `POST /v1/auth/refresh`,
   `POST /v1/auth/logout`, `POST /v1/auth/logout-all`, `GET /v1/auth/me`,
@@ -48,14 +73,14 @@
 ### Technical debt
 
 - **A6 diferida:** el backend queda en `AUTH_MODE=dual`. La retirada de
-  `API_KEYS`, `PROTECT_HEALTH`, el modo legacy y OpenAPI 2.0.0 se hará cuando
+  `API_KEYS`, `PROTECT_HEALTH`, el modo legacy y OpenAPI 3.0.0 se hará cuando
   web y Kindle estén confirmados en JWT/device token y exista una ventana de
   compatibilidad. `auth.json` y los device tokens no cambian.
 
 ### Deprecated
 
-- `API_KEYS`: se sigue aceptando en el modo dual 1.10.0; se elimina en 2.0.0.
-- `PROTECT_HEALTH`: se retira en 2.0.0; `/health` queda público para que el
+- `API_KEYS`: se sigue aceptando en el modo dual 1.10.0; se elimina en 3.0.0.
+- `PROTECT_HEALTH`: se retira en 3.0.0; `/health` queda público para que el
   healthcheck del contenedor no dependa de credenciales.
 
 ### Security

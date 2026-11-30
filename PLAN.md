@@ -1,4 +1,4 @@
-# Plan — hnmd 1.10.0 / 2.0.0 (auth con usuario/contraseña y JWT)
+# Plan — hnmd 1.10.0 / 3.0.0 (auth con usuario/contraseña y JWT)
 
 Estado: contrato 1.10.0 publicado en `openapi.yaml` y validado con `kin-openapi`
 (2026-11-29). A1–A5 completadas y verificadas (2026-11-30): auth core,
@@ -44,11 +44,11 @@ Fuera de alcance: multi-usuario, OAuth device authorization flow, cookies
   atómica y `.bak`). Si se pierde, todas las sesiones quedan inválidas.
 - `GET /auth/config` público para que los clientes descubran si auth está
   activa sin tener token.
-- `API_KEYS` sigue aceptándose en 1.10.0 (modo dual) y se elimina en 2.0.0.
-- `/health` queda público; `PROTECT_HEALTH` se retira en 2.0.0.
+- `API_KEYS` sigue aceptándose en 1.10.0 (modo dual) y se elimina en 3.0.0.
+- `/health` queda público; `PROTECT_HEALTH` se retira en 3.0.0.
 - Rate limit de login por IP y por usuario, con `AUTH_TRUSTED_PROXIES` en CIDR
   (no un booleano de confianza).
-- OpenAPI 1.10.0 es aditivo; 2.0.0 elimina `API_KEYS` y el modo legacy.
+- OpenAPI 1.10.0 es aditivo; 3.0.0 elimina `API_KEYS` y el modo legacy.
 
 ## Modelo de tokens
 
@@ -140,7 +140,7 @@ siga activo. Un JWT con firma válida pero sesión revocada se rechaza.
 - [x] Smoke test del plugin contra el backend dual con device token generado
       desde la web.
 
-### A6 — Cierre 2.0.0
+### A6 — Cierre 3.0.0
 
 **Estado: deuda técnica diferida (2026-11-30).** El backend queda desplegado en
 `AUTH_MODE=dual` para no romper clientes antiguos. A6 se ejecutará cuando web y
@@ -149,7 +149,7 @@ compatibilidad.
 
 - [ ] `AUTH_MODE=jwt` por defecto; eliminar `API_KEYS` y el modo legacy.
 - [ ] Eliminar `PROTECT_HEALTH` y el código de API keys.
-- [ ] Actualizar OpenAPI a 2.0.0, README, CHANGELOG y este PLAN.
+- [ ] Actualizar OpenAPI a 3.0.0, README, CHANGELOG y este PLAN.
 - [ ] Actualizar despliegue NixOS/Docker con secretos y `auth.json`.
 - [ ] Retirar tests/fixtures del modo API key y el flag `AUTH_MODE=legacy|dual`.
 - [ ] Verificar que `auth.json`, `sid`/`ver` y los device tokens sobreviven al
@@ -174,7 +174,7 @@ compatibilidad.
 - Cada PR actualiza `CHANGELOG.md` en `## Unreleased` y, si cambia el contrato,
   `openapi.yaml` y sus tests.
 - Orden de despliegue: backend `dual` → web/PWA → Kindle → backend `jwt` →
-  eliminar legacy en 2.0.0.
+  eliminar legacy en 3.0.0.
 - `PLAN.md` lleva las fases; `CHANGELOG.md` lleva decisiones y notas de
   migración.
 
@@ -529,3 +529,156 @@ Android. El alcance acordado es P0 + P1, con cambios breaking documentados en
   revisión actual.
 - `LastModified` no retrocede al borrar la última tarea.
 - `go test ./...`, `go test -race ./...`, `go vet ./...` y `go build ./...` pasan.
+
+# Plan — hnmd 2.0.0: subtareas de un nivel y orden manual
+
+Estado: implementado y verificado (2026-11-30). Las comprobaciones de `gofmt`, `go vet`, `golangci-lint`, `go test` y `go test -race` pasan.
+
+> Nota de versionado: este plan consume el major 2.0.0. La retirada de
+> `API_KEYS`/`PROTECT_HEALTH` del plan de auth se reprograma a 3.0.0 para no
+> reutilizar el mismo número de contrato.
+
+## Objetivo
+
+Permitir que una tarea raíz agrupe subtareas y que ambos niveles tengan un
+orden manual persistente, sin introducir dependencias bloqueantes ni árboles
+profundos. El cambio de contrato es breaking y se publica como 2.0.0.
+
+## Decisiones
+
+- **Un solo nivel:** una raíz (`parent_id: null`) puede tener subtareas; una
+  subtarea no puede tener hijos ni convertirse en padre.
+- **Orden manual:** `position` entero por grupo de hermanos. `sort=position` es
+  el orden por defecto de la API; `sort=due` conserva el orden anterior.
+- **Estado independiente:** `done` no se propaga. Cada raíz expone
+  `children_total`, `children_open` y `children_done` como progreso derivado.
+- **Borrado seguro:** borrar una tarea con hijos devuelve `409 has_children`;
+  el cliente debe borrar los hijos primero. No hay cascada.
+- **Sin herencia de tags:** una subtarea tiene sus propios tags; la vista
+  completa agrupa solo raíces por tag primario.
+- **Filtros como bosque:** un nodo cuyo padre no está en la respuesta se
+  considera raíz en esa vista. Los clientes que quieran el árbol completo
+  piden `status=all`.
+- **Límites:** máximo 100 hijos por raíz; `TODO_MAX_TASKS` sigue siendo global
+  e incluye subtareas.
+- **Contrato:** OpenAPI 2.0.0; `schema_version: 2` en `/todos` y
+  `/todos/tags`; store `schema_version: 2`.
+
+## Modelo
+
+`TodoTask` añade:
+
+| Campo | Tipo | Persistido | Descripción |
+| --- | --- | --- | --- |
+| `parent_id` | string/null | sí | Raíz si es `null`; ID de la raíz padre si es subtarea. |
+| `position` | integer | sí | Orden entre hermanos, base 0. |
+| `children_total` | integer | no | Total de subtareas. |
+| `children_open` | integer | no | Subtareas abiertas. |
+| `children_done` | integer | no | Subtareas hechas. |
+
+Invariantes del store:
+
+- el padre existe y es raíz;
+- una tarea con hijos no puede tener `parent_id`;
+- no hay ciclos ni duplicados de ID;
+- las posiciones se normalizan al cargar y tras cada escritura;
+- un fichero v1 se migra a v2 asignando posiciones según el orden legacy.
+
+## API
+
+- `POST /v1/todos/tasks` acepta `parent_id` opcional. La creación idempotente
+  con `id` existente no mueve la tarea.
+- `POST /v1/todos/tasks/{id}/move` con
+  `{"parent_id": <string|null>, "position": <integer>}`. Requiere `If-Match`.
+  `position` es el índice final entre los hermanos; si excede, se normaliza al
+  final.
+- `PATCH /v1/todos/tasks/{id}` sigue editando solo campos de la tarea; no
+  acepta `parent_id` ni `position`.
+- `DELETE /v1/todos/tasks/{id}` devuelve `409 has_children` si tiene hijos.
+- `GET /v1/todos` y `GET /v1/todos/tasks/{id}` devuelven los campos nuevos.
+- `items` sigue plano, en pre-order, con `parent_id` y `position`; el cliente
+  construye el árbol.
+
+## Fases
+
+### T1 — Dominio y store
+
+- [x] `Task`: `ParentID`, `Position`; `CloneTask` clona el padre.
+- [x] `TaskView` + `BuildViewMap` con el progreso derivado.
+- [x] `MaxChildren`, `ErrChildLimit`, `ErrHasChildren`.
+- [x] Store `schema_version: 2`, carga v1/v2, migración y validación de
+      padres/ciclos/límites.
+- [x] `Create`/`CreateWithID` validan y asignan posición al final.
+- [x] `MoveIfRevision` con validación de padre, límite y renumeración.
+- [x] `DeleteIfRevision` rechaza padres con hijos.
+- [x] Renumeración determinista y rollback ante fallo de guardado.
+
+### T2 — Render Markdown
+
+- [x] Construcción de bosque y orden por `position` o `due`.
+- [x] Render anidado a 2 espacios por nivel; detalles en la columna de
+      contenido.
+- [x] Vista completa agrupa raíces; vista por tag es un bosque estricto.
+- [x] Truncado seguro sobre pre-order.
+- [x] `SortTasks` legacy se conserva para `sort=due` y tests.
+
+### T3 — API
+
+- [x] `parseTodoFilter` con `sort` validado (`position` por defecto).
+- [x] `CreateTask` con `parent_id`, errores de padre/límite y respuesta con
+      progreso.
+- [x] `MoveTask` (`POST /tasks/{id}/move`) con `If-Match`, `428`, `412`, `400`.
+- [x] `DeleteTask` mapea `ErrHasChildren` a `409`.
+- [x] `Index`, `Tags`, `GetTask` y respuestas de escritura usan `TaskView`.
+- [x] `schema_version: 2` en los índices de todos.
+- [x] Router: nueva ruta y `Allow` correcto.
+
+### T4 — Contrato
+
+- [x] `TodoTask` con los cinco campos nuevos.
+- [x] `CreateTodoRequest.parent_id`.
+- [x] `MoveTodoTaskRequest` y path `/todos/tasks/{id}/move`.
+- [x] `TodoIndexResponse.filter.sort` y `schema_version: 2`.
+- [x] Respuesta `409 HasChildren` y ejemplo en `ErrorResponse`.
+- [x] Ejemplos y descripciones de Markdown anidado.
+
+### T5 — Tests
+
+- [x] Store: migración v1→v2, validación de padres, ciclos, límite de hijos,
+      `MoveIfRevision`, borrado con hijos, rollback.
+- [x] Render: árbol, detalles indentados, filtros como bosque, truncado.
+- [x] API: crear subtarea, mover, reordenar, `409`, progreso, `sort=due`.
+- [x] Contrato: validar las nuevas rutas y respuestas con kin-openapi.
+- [x] Actualizar los tests existentes que esperan `schema_version: 1`, orden
+      legacy o la vista de tag plana.
+
+### T6 — Documentación
+
+- [x] `README.md`: tabla de endpoints, modelo, orden, progreso, borrado,
+      migración y límites.
+- [x] `CHANGELOG.md`: sección breaking 2.0.0.
+- [x] `openapi.yaml` 2.0.0.
+- [x] Este `PLAN.md`.
+
+### T7 — Verificación
+
+- [x] `gofmt -l .`
+- [x] `go vet ./...`
+- [x] `go test ./...`
+- [x] `go test -race ./...`
+- [x] `go build ./...`
+- [x] Matriz `curl`: crear raíz, crear subtarea, mover, reordenar, `409`,
+      `sort=due`, Markdown anidado y 304.
+
+## Criterios de aceptación
+
+- Una raíz puede tener hasta 100 subtareas y ambas se ordenan manualmente.
+- Una subtarea no puede tener hijos ni adoptar el rol de padre.
+- Marcar una raíz como hecha no modifica a sus hijos y el progreso sigue
+  visible.
+- Borrar una raíz con hijos devuelve `409`; borrar los hijos primero permite
+  borrar la raíz.
+- El JSON y el Markdown respetan el orden manual y reconstruyen el bosque.
+- Un fichero v1 se abre sin pérdida de tareas y se guarda como v2.
+- `go test ./...`, `go test -race ./...`, `go vet ./...` y `go build ./...`
+  pasan.

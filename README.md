@@ -22,7 +22,7 @@ The scraper only fetches `http`/`https` URLs, follows at most 5 redirects, ignor
 - In-memory, thread-safe snapshot store
 - Optional bearer API key authentication
 - Index capped at 128 KiB, articles capped at 512 KiB
-- Todo module: JSON + Markdown views, flat `#tags`, optional due dates (`due_soon`/`overdue` filters), deterministic ordering
+- Todo module: JSON + Markdown views, flat `#tags`, optional due dates (`due_soon`/`overdue` filters), one level of subtasks, manual sibling ordering and deterministic legacy ordering (`sort=due`)
 - Shopping module: JSON indexes with quantities, units, prices, totals, due dates, `purchased` state and bulk operations; the KOReader plugin renders the list from the JSON
 - Persistent, atomic JSON stores for tasks and shopping items, each with `.bak` fallback
 - Conditional reads (`If-None-Match` → `304`) and gzip for `/v1/top`, articles, `/v1/todos`, `/v1/todos/tags`, `/v1/shopping` and `/v1/shopping/tags`
@@ -102,7 +102,7 @@ Environment variables read at startup:
 | `DATA_DIR` | `./data` | path | Directory for persistent data. Docker defaults to `/data`. |
 | `TODO_FILE` | `<DATA_DIR>/todos.json` | path | JSON file used by the todo store. A `.bak` copy is kept. |
 | `TODO_TIMEZONE` | `UTC` | IANA timezone | Default timezone for todo `due_soon`/`overdue`, counts and rendering. Can be overridden per request with `tz`. Invalid values fall back to UTC with a warning. |
-| `TODO_MAX_TASKS` | `1000` | integer | Maximum number of stored tasks. Invalid values fall back to the default with a warning. |
+| `TODO_MAX_TASKS` | `1000` | integer | Maximum number of stored tasks, including subtasks. Invalid values fall back to the default with a warning. |
 | `TODO_ALLOW_INSECURE_WRITES` | `false` | `true/false`, `1/0`, `yes/no`, `on/off` | Allow todo writes when `API_KEYS` is unset. Off by default. |
 | `SHOPPING_FILE` | `<DATA_DIR>/shopping.json` | path | JSON file used by the shopping store. A `.bak` copy is kept. |
 | `SHOPPING_TIMEZONE` | `TODO_TIMEZONE`/`UTC` | IANA timezone | Default timezone for shopping `due_soon`/`overdue`, counts and ordering. Falls back to `TODO_TIMEZONE`; invalid values warn and use that fallback. |
@@ -303,19 +303,20 @@ Public by default. Set `PROTECT_HEALTH=true` to require the same bearer API key 
 
 The todo module lives under `/v1/todos*`. All endpoints accept the same bearer key as the rest of `/v1`.
 
-The canonical contract for schemas, error codes and header semantics is [`openapi.yaml`](./openapi.yaml): see the `/todos*` paths and the `TodoTask`, `TodoIndexResponse`, `TodoTagsResponse`, `CreateTodoRequest`, `UpdateTodoRequest` and `ErrorResponse` components. It also contains worked examples of the generated Markdown and of each todo error response.
+The canonical contract for schemas, error codes and header semantics is [`openapi.yaml`](./openapi.yaml): see the `/todos*` paths and the `TodoTask`, `TodoIndexResponse`, `TodoTagsResponse`, `CreateTodoRequest`, `UpdateTodoRequest`, `MoveTodoTaskRequest` and `ErrorResponse` components. It also contains worked examples of the generated Markdown and of each todo error response.
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/v1/todos?tag=&status=&due_days=` | JSON index with counts and tag counters |
-| `GET\|HEAD` | `/v1/todos.md?tag=&status=&due_days=` | Full Markdown list |
+| `GET` | `/v1/todos?tag=&status=&sort=&due_days=` | JSON index with counts and tag counters |
+| `GET\|HEAD` | `/v1/todos.md?tag=&status=&sort=&due_days=` | Full Markdown list |
 | `GET` | `/v1/todos/tags?due_days=` | Tag counters and untagged count |
-| `GET\|HEAD` | `/v1/todos/tags/{tag}.md?status=&due_days=` | Flat Markdown for one tag |
+| `GET\|HEAD` | `/v1/todos/tags/{tag}.md?status=&sort=&due_days=` | Markdown forest for one tag |
 | `GET` | `/v1/todos/top?tags=true` | KindleHome-compatible index with `type: "todo"` items |
-| `POST` | `/v1/todos/tasks` | Create task |
-| `GET` | `/v1/todos/tasks/{id}` | Get task |
+| `POST` | `/v1/todos/tasks` | Create task or subtask (`parent_id`) |
+| `GET` | `/v1/todos/tasks/{id}` | Get task with child progress |
 | `PATCH` | `/v1/todos/tasks/{id}` | Update title/tags/details/due date/state |
-| `DELETE` | `/v1/todos/tasks/{id}` | Delete task (requires `If-Match`, returns `204` even if already missing) |
+| `POST` | `/v1/todos/tasks/{id}/move` | Move/reorder (requires `If-Match`) |
+| `DELETE` | `/v1/todos/tasks/{id}` | Delete task; `409` if it has subtasks (requires `If-Match`) |
 
 `GET /v1/todos` and `GET /v1/todos/tags` accept `offset` (default 0) and `limit` (default 100, max 500) and return `offset`, `limit`, `returned_count`, `truncated`, `has_more` and `next_offset`. The `tags` and `counts` fields are global counters; only `items`/`tags` are paginated.
 
@@ -330,11 +331,13 @@ curl -i http://localhost:8982/v1/todos -H "Authorization: Bearer <key>" -H "If-N
 
 All todo date filters and rendering accept `tz` (IANA name, e.g. `Europe/Madrid`). It overrides `TODO_TIMEZONE` for that request; invalid values return `400 invalid_request` with `field: tz`.
 
-Task responses carry `ETag: "<revision>"`. `PATCH` and `DELETE` require `If-Match` with that revision (strong or weak) or `*`; a missing header returns `428 precondition_required` and a stale revision returns `412 revision_conflict` with `current_revision`.
+Task responses carry `ETag: "<revision>"`. `PATCH`, `DELETE` and `POST /tasks/{id}/move` require `If-Match` with that revision (strong or weak) or `*`; a missing header returns `428 precondition_required` and a stale revision returns `412 revision_conflict` with `current_revision`.
 
 `POST /v1/todos/tasks` accepts an optional client-generated `id`. If it already exists, the server returns `200` with the stored task instead of `201`, making retries safe.
 
-`status` is `open` (default), `done`, `all`, `due_soon` or `overdue`. `tag` matches any of a task's tags. `due_days` (1–30, default 3) sets the "due soon" horizon; out-of-range values return `400` with `field: due_days`. Both `due_soon` and `overdue` apply only to open tasks: `overdue` means the deadline is before today (UTC), and `due_soon` means today through today + `due_days`, inclusive. Dates are compared as `YYYY-MM-DD` strings so no timezone conversion is needed for the task itself.
+Tasks have a single level of hierarchy. A root has `parent_id: null`; a subtask has `parent_id` pointing to a root. `POST` accepts an optional `parent_id`, and every task exposes `position` plus read-only `children_total`, `children_open` and `children_done`. A task with subtasks cannot be moved under another task, and a subtask cannot become a parent. Marking a root done does not change its children; progress is informational.
+
+`status` is `open` (default), `done`, `all`, `due_soon` or `overdue`. `tag` matches any of a task's tags. `sort` is `position` (default, manual order) or `due` (legacy date/tag order); invalid values return `400` with `field: sort`. `due_days` (1–30, default 3) sets the "due soon" horizon; out-of-range values return `400` with `field: due_days`. Both `due_soon` and `overdue` apply only to open tasks: `overdue` means the deadline is before today (UTC), and `due_soon` means today through today + `due_days`, inclusive. Dates are compared as `YYYY-MM-DD` strings so no timezone conversion is needed for the task itself.
 
 Create a task by typing hashtags in `text`:
 
@@ -344,9 +347,26 @@ curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json
   http://localhost:8982/v1/todos/tasks
 ```
 
+Create a subtask by sending the parent's `id`:
+
+```bash
+curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -d '{"text":"Llamar a la tienda","parent_id":"<id-raiz>"}' \
+  http://localhost:8982/v1/todos/tasks
+```
+
+Move or reorder a task with `POST /v1/todos/tasks/{id}/move`. `parent_id: null` moves it to root, and `position` is the final zero-based index among its siblings:
+
+```bash
+curl -X POST -H "Authorization: Bearer <key>" -H "Content-Type: application/json" \
+  -H "If-Match: \"<revision>\"" \
+  -d '{"parent_id":"<id-raiz>","position":0}' \
+  http://localhost:8982/v1/todos/tasks/<id>/move
+```
+
 `due_date` is optional and must be a valid `YYYY-MM-DD` date. It is returned as `due_date` in task JSON (omitted when absent) and rendered as `(vence 2026-11-30)` in the Markdown. Clear it with `{"due_date":null}` or `{"due_date":""}` on PATCH. Invalid dates return `400 invalid_request` with `field: due_date`.
 
-The server extracts `#casa` and `#urgente`, normalizes them to lowercase and removes them from the stored title. Multiple tags are supported; the first one is the primary tag used for grouping in the full Markdown view. A filter by a non-primary tag still finds the task.
+The server extracts `#casa` and `#urgente`, normalizes them to lowercase and removes them from the stored title. Multiple tags are supported; the first one is the primary tag used for grouping roots in the full Markdown view. A filter by a non-primary tag still finds the task. Subtasks do not inherit tags; the full view keeps them under their root, and the per-tag view only includes matching tasks.
 
 An optional `details` note can be supplied on create or patch (up to 1000 bytes, line breaks preserved). It is returned as `details` in task JSON and rendered as indented lines under the task in both Markdown views. Existing tasks without the field simply report no details:
 
@@ -374,18 +394,19 @@ curl -X PATCH -H "Authorization: Bearer <key>" -H "If-Match: \"<revision>\"" -H 
   -d '{"done":true}' http://localhost:8982/v1/todos/tasks/<id>
 ```
 
-Ordering is deterministic: open tasks with a deadline come first, sorted by date ascending (overdue first), followed by open tasks without a deadline grouped by primary tag alphabetically, untagged last, oldest first within each group; done tasks appear under `## Hechas` sorted by completion time. There is no manual reordering.
+Ordering is manual by default (`sort=position`): open roots first, then done roots under `## Hechas`; roots and subtasks keep their `position` within their sibling group. `sort=due` restores the legacy order: deadline ascending (overdue first), then primary tag, then creation; done tasks by completion time. In `status=all`, a done root keeps its subtree under `## Hechas`, even if a child is still open; progress makes that visible. Filtered responses are a forest: if a parent is filtered out, its matching children are returned and rendered as roots; request `status=all` to rebuild the full tree.
 
-The Markdown is mutable, so clients must re-download it on refresh instead of applying the article "download only if missing" rule. Responses use `Cache-Control: no-store`.
+The Markdown is mutable, so clients must re-download it on refresh instead of applying the article "download only if missing" rule. Responses use `Cache-Control: no-store`. Roots are grouped by primary tag and children are indented two spaces per level; details use the content column of their task.
 
 Writes require `API_KEYS`. If auth is disabled, write endpoints return `403` unless `TODO_ALLOW_INSECURE_WRITES=true`.
 
 #### Behavior
 
-- **Persistence:** tasks live in `TODO_FILE` with `schema_version: 1`. Writes are atomic and a `.bak` copy is kept; if a save fails, the stored tasks are left unchanged. Tasks survive restarts, and only one server instance should write the file.
-- **Validation:** tags are canonicalized to lowercase and deduplicated; `#café` stays plain text. Limits: `text` 300 characters, stored `title` 200 characters, up to 10 tags of 32 characters each, and `details` 1000 bytes. Character limits count Unicode code points, so accented text and emoji count as one character each. `due_date` must be `YYYY-MM-DD`; invalid values return `400 invalid_request` with `field: due_date`. Tasks saved by older versions load without `details` or `due_date`; the store schema stays at version 1.
-- **State:** completing a task sets `done_at`; reopening it clears `done_at`. Every change updates `updated_at` and increments `revision`; the `ETag` on task responses reflects that revision and must be sent as `If-Match` on the next write.
-- **Counts:** `counts` and `tags` in `GET /v1/todos` are global and ignore the `tag`/`status` filters; only `items` is filtered. They also include `due_soon` and `overdue`, computed with `due_days` (default 3) and today in the effective timezone (`tz` or `TODO_TIMEZONE`, default UTC).
+- **Persistence:** tasks live in `TODO_FILE` with `schema_version: 2`. Files from 1.x (`schema_version: 1`) load without loss, get positions assigned from the legacy order, and are written as version 2 on the next mutation. Writes are atomic and a `.bak` copy is kept; if a save fails, the stored tasks are left unchanged. Tasks survive restarts, and only one server instance should write the file. Downgrading to a 1.x server is not supported once the file is v2.
+- **Validation:** tags are canonicalized to lowercase and deduplicated; `#café` stays plain text. Limits: `text` 300 characters, stored `title` 200 characters, up to 10 tags of 32 characters each, `details` 1000 bytes, one hierarchy level and at most 100 children per root. `TODO_MAX_TASKS` is global and includes subtasks. Character limits count Unicode code points, so accented text and emoji count as one character each. `due_date` must be `YYYY-MM-DD`; invalid values return `400 invalid_request` with `field: due_date`.
+- **State:** completing a task sets `done_at`; reopening it clears `done_at`. Parent and child completion are independent; a root with open children can be done and exposes `children_open` so clients can show progress. Every change updates `updated_at` and increments `revision`; the `ETag` on task responses reflects that revision and must be sent as `If-Match` on the next write. Moving a task bumps only the moved task's revision; reordering siblings changes the index ETag but not their revisions.
+- **Deletion:** deleting a task with children returns `409 has_children`; delete the children first. There is no cascade.
+- **Counts:** `counts` and `tags` in `GET /v1/todos` are global and include roots and subtasks; they ignore the `tag`/`status` filters; only `items` is filtered. They also include `due_soon` and `overdue`, computed with `due_days` (default 3) and today in the effective timezone (`tz` or `TODO_TIMEZONE`, default UTC). Child progress is always global to the store, not to the returned page.
 - **Truncation/pagination:** JSON indexes are paginated and trimmed from the tail when they exceed the size limits in [Configuration](#configuration); `truncated: true`, `has_more` and `next_offset` describe the result. The Markdown view is shortened and includes a visible `> Lista truncada.` note.
 
 ### Shopping
@@ -475,7 +496,7 @@ If the service has no ready snapshot yet, both endpoints return `503` with `Retr
 
 While warming up, `Retry-After` is a fixed 15 seconds: the first refresh normally completes within seconds, so clients should not wait a full refresh interval.
 
-`ErrorResponse.error` is one of `unauthorized`, `forbidden`, `warming_up`, `invalid_request`, `not_found`, `method_not_allowed`, `payload_too_large`, `precondition_required`, `revision_conflict`, or `internal_error`.
+`ErrorResponse.error` is one of `unauthorized`, `forbidden`, `warming_up`, `invalid_request`, `not_found`, `method_not_allowed`, `payload_too_large`, `precondition_required`, `revision_conflict`, `has_children`, or `internal_error`. Deleting a task with subtasks returns `409 has_children` with its `task_id`.
 
 Conditional write failures:
 
