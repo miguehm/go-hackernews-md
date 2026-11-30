@@ -1,12 +1,13 @@
 openapi: 3.0.3
 info:
   title: hnmd API — KindleHome (file-based)
-  version: 1.9.0
+  version: 1.10.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
   description: |
-    Contrato para el plugin KindleHome (KOReader en Kindle, e-ink).
+    Contrato para los clientes KindleHome: plugin KOReader (Kindle, e-ink) y
+    web/PWA (incluido el wrapper Capacitor).
 
     - `GET /top` devuelve SOLO metadatos; no incluye el cuerpo markdown.
     - `GET /articles/{itemId}.md` devuelve el artículo como archivo Markdown.
@@ -31,6 +32,23 @@ info:
       `Authorization`, `Content-Type`, `If-Match`, `If-None-Match` y
       `X-Request-ID`; se exponen `ETag`, `Retry-After`, `Location` y
       `X-Request-ID`. Las respuestas CORS añaden `Vary: Origin`.
+    - Autenticación (1.10.0, modo dual):
+      - `GET /auth/config` es público y permite descubrir si el servidor exige
+        autenticación y qué métodos acepta antes de tener un token.
+      - `POST /auth/login` recibe `username`/`password` y devuelve un access
+        JWT (1 h por defecto) y un refresh token opaco (30 d por defecto). Con
+        `device: true` devuelve un JWT de dispositivo de larga duración (90 d
+        por defecto) sin refresh, pensado para Kindle KOReader.
+      - `POST /auth/refresh` rota el refresh token; `POST /auth/logout` revoca
+        una sesión; `POST /auth/logout-all` revoca todas.
+      - Todos los JWT llevan `sid` (sesión) y `ver` (versión global). El
+        servidor comprueba la sesión activa para permitir revocación inmediata
+        por dispositivo. `ver` invalida todos los tokens al cambiar la
+        contraseña o ejecutar `logout-all`.
+      - `API_KEYS` sigue aceptándose en 1.10.0 para clientes legacy, pero está
+        deprecado. En 2.0.0 solo se acepta JWT y `/health` queda público.
+      - Las respuestas de auth usan `Cache-Control: no-store`; nunca se
+        registran contraseñas ni tokens.
     - Toda respuesta incluye `X-Request-ID`. Si el cliente envía uno válido
       (`[A-Za-z0-9._-]{1,64}`) se reutiliza; si no, el servidor genera uno. Sirve
       para correlacionar con los logs del servidor.
@@ -118,8 +136,343 @@ tags:
     description: Índice de tareas compatible con KindleHome
   - name: shopping
     description: CRUD y consulta de la lista de compras
+  - name: auth
+    description: Login, refresh, sesiones y tokens de dispositivo
 
 paths:
+  /auth/config:
+    get:
+      tags: [auth]
+      operationId: getAuthConfig
+      summary: Configuración pública de autenticación
+      description: |
+        Permite a los clientes descubrir si el servidor exige autenticación y
+        qué métodos acepta antes de tener un token. Público, sin bearer.
+      security: []
+      responses:
+        '200':
+          description: Configuración de autenticación
+          headers:
+            Cache-Control:
+              description: Siempre `no-store`.
+              schema: { type: string, example: 'no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthConfigResponse'
+              examples:
+                dual:
+                  value:
+                    auth_enabled: true
+                    methods: [jwt, api_key]
+                    device_tokens: true
+                    access_ttl_seconds: 3600
+                    refresh_ttl_seconds: 2592000
+                    web_refresh_ttl_seconds: 604800
+                    device_ttl_seconds: 7776000
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Inicia sesión con usuario y contraseña
+      description: |
+        Emite un access JWT y, salvo en modo dispositivo, un refresh token
+        opaco. Con `device: true` emite un JWT de dispositivo de larga
+        duración para clientes que no implementan refresh (Kindle KOReader).
+        El refresh token y el token de dispositivo se muestran una sola vez y
+        deben guardarse de forma segura.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            examples:
+              web:
+                value:
+                  username: migue
+                  password: correct-horse-battery-staple
+                  client: web
+              device:
+                value:
+                  username: migue
+                  password: correct-horse-battery-staple
+                  device: true
+                  device_name: kindle-casa
+      responses:
+        '200':
+          description: Tokens emitidos
+          headers:
+            Cache-Control:
+              description: Siempre `no-store`.
+              schema: { type: string, example: 'no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+              examples:
+                access_and_refresh:
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    token_type: Bearer
+                    expires_in: 3600
+                    refresh_token: v1_7f3c9a2b4d6e8f0a1b2c3d4e5f6a7b8c
+                    refresh_expires_in: 2592000
+                    user:
+                      username: migue
+                device:
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    token_type: Bearer
+                    expires_in: 7776000
+                    device_token: true
+                    device_id: dev_a1b2c3d4
+        '400':
+          $ref: '#/components/responses/AuthBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/AuthPayloadTooLarge'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refreshToken
+      summary: Rota el refresh token y emite un nuevo access token
+      description: |
+        El refresh token anterior queda inválido tras la rotación. Se acepta
+        durante una ventana corta de gracia para tolerar reintentos del
+        cliente; fuera de ella, su reutilización revoca la sesión completa.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            examples:
+              rotate:
+                value:
+                  refresh_token: v1_7f3c9a2b4d6e8f0a1b2c3d4e5f6a7b8c
+      responses:
+        '200':
+          description: Nuevo par de tokens
+          headers:
+            Cache-Control:
+              description: Siempre `no-store`.
+              schema: { type: string, example: 'no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefreshResponse'
+              examples:
+                rotated:
+                  value:
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    token_type: Bearer
+                    expires_in: 3600
+                    refresh_token: v1_9a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d
+                    refresh_expires_in: 2592000
+        '400':
+          $ref: '#/components/responses/AuthBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Revoca una sesión por su refresh token
+      description: |
+        Revoca la sesión asociada al refresh token. Es idempotente: un token
+        ya revocado o desconocido devuelve `204` para no filtrar información.
+        Para revocar un token de dispositivo usa `DELETE /auth/devices/{id}`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LogoutRequest'
+            examples:
+              revoke:
+                value:
+                  refresh_token: v1_7f3c9a2b4d6e8f0a1b2c3d4e5f6a7b8c
+      responses:
+        '204':
+          description: Sesión revocada
+        '400':
+          $ref: '#/components/responses/AuthBadRequest'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/logout-all:
+    post:
+      tags: [auth]
+      operationId: logoutAll
+      summary: Revoca todas las sesiones
+      description: |
+        Revoca todos los refresh y device tokens y sube `ver`. Los access
+        tokens existentes dejan de ser válidos inmediatamente.
+      responses:
+        '204':
+          description: Todas las sesiones revocadas
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/me:
+    get:
+      tags: [auth]
+      operationId: getCurrentSession
+      summary: Sesión actual
+      description: Valida el access token y devuelve la identidad y la sesión.
+      responses:
+        '200':
+          description: Sesión válida
+          headers:
+            Cache-Control:
+              description: Siempre `no-store`.
+              schema: { type: string, example: 'no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+              examples:
+                current:
+                  value:
+                    username: migue
+                    token_use: access
+                    session_id: s_a1b2c3d4
+                    expires_at: '2026-11-29T23:00:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/devices:
+    get:
+      tags: [auth]
+      operationId: listDevices
+      summary: Lista las sesiones y dispositivos
+      description: |
+        Devuelve las sesiones activas del usuario, incluidas las de web y los
+        tokens de dispositivo. Permite identificar y revocar un Kindle perdido.
+      responses:
+        '200':
+          description: Sesiones activas
+          headers:
+            Cache-Control:
+              description: Siempre `no-store`.
+              schema: { type: string, example: 'no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceListResponse'
+              examples:
+                devices:
+                  value:
+                    devices:
+                      - id: dev_a1b2c3d4
+                        name: kindle-casa
+                        kind: device
+                        client: kindle
+                        created_at: '2026-11-29T20:00:00Z'
+                        last_used_at: '2026-11-29T22:10:00Z'
+                        expires_at: '2027-02-27T20:00:00Z'
+                        current: false
+                      - id: s_e5f6a7b8
+                        name: web
+                        kind: refresh
+                        client: web
+                        created_at: '2026-11-29T21:00:00Z'
+                        last_used_at: '2026-11-29T22:20:00Z'
+                        expires_at: '2026-12-29T21:00:00Z'
+                        current: true
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [auth]
+      operationId: createDeviceToken
+      summary: Crea un token de dispositivo
+      description: |
+        Crea una sesión de dispositivo y devuelve el JWT una sola vez. El
+        servidor solo conserva el `sid` y los metadatos para poder revocarlo.
+        Pensado para que el usuario genere el token desde la web/PWA y lo pegue
+        en el plugin KOReader.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDeviceRequest'
+            examples:
+              kindle:
+                value:
+                  name: kindle-casa
+                  client: kindle
+                  expires_in_seconds: 7776000
+      responses:
+        '201':
+          description: Token de dispositivo creado
+          headers:
+            Cache-Control:
+              description: Siempre `no-store`.
+              schema: { type: string, example: 'no-store' }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceTokenResponse'
+              examples:
+                created:
+                  value:
+                    device_id: dev_a1b2c3d4
+                    access_token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+                    token_type: Bearer
+                    expires_in: 7776000
+                    created_at: '2026-11-29T22:30:00Z'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /auth/devices/{id}:
+    delete:
+      tags: [auth]
+      operationId: revokeDevice
+      summary: Revoca un dispositivo o sesión
+      description: |
+        Marca la sesión como revocada. El access token y el refresh token
+        asociados dejan de ser válidos inmediatamente.
+      parameters:
+        - $ref: '#/components/parameters/DeviceId'
+      responses:
+        '204':
+          description: Sesión revocada
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/DeviceNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+
   /status:
     get:
       tags: [status]
@@ -127,8 +480,9 @@ paths:
       summary: Estado operativo del servidor
       description: |
         Indica si hay snapshot listo, versión, auth activa, hora del servidor y
-        número de tareas y de ítems de compra. Protegido por bearer si
-        `API_KEYS` está configurado.
+        número de tareas y de ítems de compra. Protegido por bearer cuando la
+        autenticación está activa (JWT o API key legacy). Para descubrir los
+        métodos sin token, usa `GET /auth/config`.
         No devuelve `ETag`; usar `Cache-Control: no-store`.
       responses:
         '200':
@@ -145,7 +499,7 @@ paths:
                 ready:
                   value:
                     schema_version: 1
-                    version: 1.9.0
+                    version: 1.10.0
                     auth_enabled: true
                     ready: true
                     snapshot_generated_at: '2026-11-22T14:00:00Z'
@@ -1478,9 +1832,23 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: 'Authorization: Bearer <hnmd_api_key> (aplica a /status, /top, /articles/{id}.md, /todos* y /shopping*)'
+      bearerFormat: JWT
+      description: |
+        `Authorization: Bearer <jwt>` para `/status`, `/top`,
+        `/articles/{id}.md`, `/todos*`, `/shopping*` y los endpoints de auth
+        protegidos. En 1.10.0 (modo dual) también se acepta una API key legacy;
+        desde 2.0.0 solo JWT.
 
   parameters:
+    DeviceId:
+      in: path
+      name: id
+      required: true
+      description: Identificador de la sesión o del dispositivo.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
+        example: dev_a1b2c3d4
     ItemId:
       in: path
       name: itemId
@@ -1656,10 +2024,11 @@ components:
 
   responses:
     Unauthorized:
-      description: API key ausente o inválida
+      description: Credenciales ausentes, inválidas o expiradas.
       headers:
         WWW-Authenticate:
-          schema: { type: string, example: 'Bearer' }
+          description: Esquema Bearer; puede incluir `error="invalid_token"`.
+          schema: { type: string, example: 'Bearer realm="hnmd", error="invalid_token"' }
       content:
         application/json:
           schema:
@@ -1668,7 +2037,73 @@ components:
             unauthorized:
               value:
                 error: unauthorized
-                message: Invalid or missing API key
+                message: Invalid or missing credentials
+            invalid_credentials:
+              value:
+                error: invalid_credentials
+                message: Invalid username or password
+            token_expired:
+              value:
+                error: token_expired
+                message: Access token expired
+            invalid_token:
+              value:
+                error: invalid_token
+                message: Invalid access token
+    AuthBadRequest:
+      description: Petición de autenticación inválida o autenticación deshabilitada.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            invalid_request:
+              value:
+                error: invalid_request
+                message: username and password are required
+                field: password
+            auth_disabled:
+              value:
+                error: auth_disabled
+                message: Authentication is disabled
+    AuthPayloadTooLarge:
+      description: Cuerpo de autenticación demasiado grande (máximo 4 KiB).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            too_large:
+              value:
+                error: payload_too_large
+                message: Request body exceeds 4 KiB
+    TooManyRequests:
+      description: Demasiados intentos de autenticación.
+      headers:
+        Retry-After:
+          description: Segundos sugeridos antes de reintentar.
+          schema: { type: integer, example: 60 }
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            rate_limited:
+              value:
+                error: rate_limited
+                message: Too many authentication attempts, try again later
+                retry_after_seconds: 60
+    DeviceNotFound:
+      description: Dispositivo o sesión no encontrados.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            not_found:
+              value:
+                error: not_found
+                message: Device not found
     WarmingUp:
       description: Servicio arrancando o temporalmente no disponible
       headers:
@@ -1958,10 +2393,14 @@ components:
           example: 1
         version:
           type: string
-          example: 1.9.0
+          example: 1.10.0
         auth_enabled:
           type: boolean
           example: true
+          description: |
+            true si el servidor exige autenticación (JWT o API key legacy).
+            Usa `GET /auth/config` para descubrir los métodos disponibles sin
+            necesitar un token.
         ready:
           type: boolean
           description: true cuando existe un snapshot HN listo.
@@ -2143,6 +2582,11 @@ components:
           type: string
           enum:
             - unauthorized
+            - invalid_credentials
+            - token_expired
+            - invalid_token
+            - auth_disabled
+            - rate_limited
             - forbidden
             - warming_up
             - invalid_request
@@ -2992,3 +3436,246 @@ components:
         deleted_count:
           type: integer
           minimum: 0
+
+    AuthConfigResponse:
+      type: object
+      required: [auth_enabled, methods, device_tokens]
+      properties:
+        auth_enabled:
+          type: boolean
+          description: true si el servidor exige autenticación.
+        methods:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [jwt, api_key]
+          description: |
+            Métodos aceptados actualmente. `api_key` es legacy y desaparece en
+            2.0.0.
+        device_tokens:
+          type: boolean
+          description: |
+            true si `POST /auth/login` con `device=true` y
+            `POST /auth/devices` están disponibles.
+        access_ttl_seconds:
+          type: integer
+          minimum: 60
+          description: TTL del access token normal.
+        refresh_ttl_seconds:
+          type: integer
+          minimum: 60
+          description: TTL del refresh token para clientes nativos.
+        web_refresh_ttl_seconds:
+          type: integer
+          minimum: 60
+          description: |
+            TTL del refresh token para clientes web. Si se omite, se usa
+            `refresh_ttl_seconds`.
+        device_ttl_seconds:
+          type: integer
+          minimum: 60
+          description: TTL del token de dispositivo.
+
+    AuthUser:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: migue
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 64
+        password:
+          type: string
+          minLength: 1
+          maxLength: 72
+          description: La contraseña nunca se registra ni se devuelve.
+        client:
+          type: string
+          enum: [web, capacitor, kindle, cli, other]
+          default: web
+        device:
+          type: boolean
+          default: false
+          description: |
+            Si es true, emite un JWT de dispositivo de larga duración sin
+            refresh. Pensado para Kindle KOReader.
+        device_name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Obligatorio cuando `device` es true.
+
+    LoginResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          minimum: 1
+          description: Segundos de vida del access token.
+        refresh_token:
+          type: string
+          description: |
+            Presente en el login normal. Ausente en el login de dispositivo.
+        refresh_expires_in:
+          type: integer
+          minimum: 1
+        device_token:
+          type: boolean
+          description: true cuando el token emitido es de dispositivo.
+        device_id:
+          type: string
+          description: Identificador de la sesión de dispositivo.
+        user:
+          $ref: '#/components/schemas/AuthUser'
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 16
+
+    RefreshResponse:
+      type: object
+      required: [access_token, token_type, expires_in, refresh_token, refresh_expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          minimum: 1
+        refresh_token:
+          type: string
+        refresh_expires_in:
+          type: integer
+          minimum: 1
+
+    LogoutRequest:
+      type: object
+      required: [refresh_token]
+      additionalProperties: false
+      properties:
+        refresh_token:
+          type: string
+          minLength: 16
+
+    MeResponse:
+      type: object
+      required: [username, token_use, session_id, expires_at]
+      properties:
+        username:
+          type: string
+        token_use:
+          type: string
+          enum: [access, device]
+        session_id:
+          type: string
+          example: s_a1b2c3d4
+        expires_at:
+          type: string
+          format: date-time
+
+    CreateDeviceRequest:
+      type: object
+      required: [name]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+          example: kindle-casa
+        client:
+          type: string
+          enum: [kindle, web, capacitor, cli, other]
+          default: kindle
+        expires_in_seconds:
+          type: integer
+          minimum: 3600
+          maximum: 31536000
+          description: TTL solicitado; el servidor puede limitarlo.
+
+    DeviceTokenResponse:
+      type: object
+      required: [device_id, access_token, token_type, expires_in, created_at]
+      properties:
+        device_id:
+          type: string
+          example: dev_a1b2c3d4
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          minimum: 1
+        created_at:
+          type: string
+          format: date-time
+      description: |
+        El `access_token` se devuelve una sola vez. El servidor conserva el
+        `sid` y los metadatos de la sesión para poder revocarla.
+
+    DeviceSession:
+      type: object
+      required: [id, name, kind, created_at, expires_at, current]
+      properties:
+        id:
+          type: string
+          example: dev_a1b2c3d4
+        name:
+          type: string
+          example: kindle-casa
+        kind:
+          type: string
+          enum: [device, refresh]
+        client:
+          type: string
+          enum: [kindle, web, capacitor, cli, other]
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          nullable: true
+        expires_at:
+          type: string
+          format: date-time
+        current:
+          type: boolean
+          description: true si es la sesión del token que hace la petición.
+
+    DeviceListResponse:
+      type: object
+      required: [devices]
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeviceSession'
