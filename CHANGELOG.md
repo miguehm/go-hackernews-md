@@ -45,6 +45,13 @@
   `AUTH_MAX_CONCURRENT_PASSWORDS`; comando `hnmd hash-password`; healthcheck
   sin dependencia de `API_KEYS[0]` en modo JWT-only. A3 cablea los endpoints.
 
+### Technical debt
+
+- **A6 diferida:** el backend queda en `AUTH_MODE=dual`. La retirada de
+  `API_KEYS`, `PROTECT_HEALTH`, el modo legacy y OpenAPI 2.0.0 se hará cuando
+  web y Kindle estén confirmados en JWT/device token y exista una ventana de
+  compatibilidad. `auth.json` y los device tokens no cambian.
+
 ### Deprecated
 
 - `API_KEYS`: se sigue aceptando en el modo dual 1.10.0; se elimina en 2.0.0.

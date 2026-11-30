@@ -1,9 +1,9 @@
 # Plan — hnmd 1.10.0 / 2.0.0 (auth con usuario/contraseña y JWT)
 
 Estado: contrato 1.10.0 publicado en `openapi.yaml` y validado con `kin-openapi`
-(2026-11-29). A1 (`internal/auth`), A2 (config/CLI/healthcheck) y A3 (endpoints
-y middleware dual) completadas y verificadas (2026-11-30). Implementación
-pendiente: A4–A7.
+(2026-11-29). A1–A5 completadas y verificadas (2026-11-30): auth core,
+config/CLI, endpoints duales, web/PWA y device token en Kindle. Implementación
+pendiente: A6 (deuda técnica diferida) y A7 (hardening final).
 
 ## Objetivo
 
@@ -118,31 +118,44 @@ siga activo. Un JWT con firma válida pero sesión revocada se rechaza.
 
 ### A4 — Web/PWA + Capacitor
 
-- [ ] `authStore`: access en memoria, refresh persistido y `login/refresh/logout`.
-- [ ] `secureStore`: sustituir `apiKey` por `refreshToken`; `baseUrl` se queda.
-- [ ] `client.ts`: refresh single-flight ante `401 token_expired`, reintento
+- [x] `authStore`: access en memoria, refresh persistido y `login/refresh/logout`.
+- [x] `secureStore`: sustituir `apiKey` por `refreshToken`; `baseUrl` se queda.
+- [x] `client.ts`: refresh single-flight ante `401 token_expired`, reintento
       único y logout si falla.
-- [ ] Onboarding/Settings: usuario/contraseña y “Dispositivos”.
-- [ ] CSP estricta y exclusión de `/auth/*` de la caché del service worker.
-- [ ] Tests de refresh concurrente y logout.
+- [x] Onboarding/Settings: usuario/contraseña y “Dispositivos”.
+- [x] Exclusión de `/auth/*` de la caché del service worker; CSP recomendada
+      documentada para el hosting.
+- [x] Tests de refresh concurrente y logout.
 
 ### A5 — Kindle KOReader
 
-- [ ] Renombrar la etiqueta `hnmd_api_key` a “Device token” y actualizar la
+- [x] Renombrar la etiqueta `hnmd_api_key` a “Device token” y actualizar la
       ayuda; mantener la clave de configuración por compatibilidad.
-- [ ] Página “Dispositivos” en la web/PWA para crear y revocar tokens de
+- [x] Página “Dispositivos” en la web/PWA para crear y revocar tokens de
       Kindle.
-- [ ] Documentar el flujo de pegado del token y el error de sesión expirada.
+- [x] Documentar el flujo de pegado del token y el error de sesión expirada.
 - [ ] Opcional: diálogo “Sign in” que llame a `/auth/login` con `device=true`
-      y guarde solo el token.
-- [ ] Smoke test del plugin contra el backend dual.
+      y guarde solo el token. **No necesario:** funciona el device token
+      generado desde la web.
+- [x] Smoke test del plugin contra el backend dual con device token generado
+      desde la web.
 
 ### A6 — Cierre 2.0.0
+
+**Estado: deuda técnica diferida (2026-11-30).** El backend queda desplegado en
+`AUTH_MODE=dual` para no romper clientes antiguos. A6 se ejecutará cuando web y
+Kindle estén confirmados en JWT/device token y exista una ventana de
+compatibilidad.
 
 - [ ] `AUTH_MODE=jwt` por defecto; eliminar `API_KEYS` y el modo legacy.
 - [ ] Eliminar `PROTECT_HEALTH` y el código de API keys.
 - [ ] Actualizar OpenAPI a 2.0.0, README, CHANGELOG y este PLAN.
 - [ ] Actualizar despliegue NixOS/Docker con secretos y `auth.json`.
+- [ ] Retirar tests/fixtures del modo API key y el flag `AUTH_MODE=legacy|dual`.
+- [ ] Verificar que `auth.json`, `sid`/`ver` y los device tokens sobreviven al
+  cambio; el registro de clientes debe ser JWT-only.
+- [ ] Rollback documentado: volver a la imagen `1.10.0` y `AUTH_MODE=dual`
+  manteniendo `API_KEYS` durante la ventana.
 
 ### A7 — Hardening y verificación
 
