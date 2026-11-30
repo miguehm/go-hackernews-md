@@ -3,8 +3,10 @@ package api
 import (
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 
+	"hnmd/internal/auth"
 	"hnmd/internal/shopping"
 	"hnmd/internal/store"
 	"hnmd/internal/todo"
@@ -20,6 +22,9 @@ type RouterDeps struct {
 	ProtectHealth bool
 	CORSOrigins   []string
 
+	Auth               *auth.Service
+	AuthTrustedProxies []netip.Prefix
+
 	PublicBaseURL               string
 	TodoAllowInsecureWrites     bool
 	TodoLocation                *time.Location
@@ -31,30 +36,44 @@ type RouterDeps struct {
 }
 
 // NewRouter registers every route and wraps the mux in the middleware chain.
-// When APIKeys is non-empty, every /v1 route (and /health with ProtectHealth)
-// requires a bearer key; CORS preflights are answered before auth.
+// With Auth set, protected routes accept a JWT and, while legacy APIKeys are
+// configured, an API key too. Without Auth, APIKeys keeps the old behavior.
+// CORS preflights are answered before auth.
 func NewRouter(d RouterDeps) http.Handler {
 	logger := d.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
-	authEnabled := len(d.APIKeys) > 0
+	authEnabled := d.Auth != nil || len(d.APIKeys) > 0
 
 	hn := New(d.HN, DefaultWarmupRetryAfter)
 	todos := NewTodoHandlerWithLocation(d.Todos, d.PublicBaseURL, authEnabled || d.TodoAllowInsecureWrites, d.TodoLocation)
 	shoppingHandler := NewShoppingHandlerWithLocation(d.Shopping, authEnabled || d.ShoppingAllowInsecureWrites, d.ShoppingLocation)
 	status := NewStatusHandler(d.HN, d.Todos, d.Shopping, authEnabled, d.Version)
+	authHandler := NewAuthHandler(d.Auth, len(d.APIKeys) > 0, d.AuthTrustedProxies)
 
 	protect := func(h http.Handler) http.Handler { return h }
-	if authEnabled {
+	if d.Auth != nil {
+		protect = CombinedAuth(d.Auth, d.APIKeys)
+	} else if len(d.APIKeys) > 0 {
 		protect = BearerAPIKeyAuth(d.APIKeys)
 	}
 
 	mux := http.NewServeMux()
+	// Public auth endpoints. Preflights still bypass them through CORS.
+	mux.Handle("/v1/auth/config", http.HandlerFunc(authHandler.Config))
+	mux.Handle("/v1/auth/login", http.HandlerFunc(authHandler.Login))
+	mux.Handle("/v1/auth/refresh", http.HandlerFunc(authHandler.Refresh))
+	mux.Handle("/v1/auth/logout", http.HandlerFunc(authHandler.Logout))
+
 	routes := []struct {
 		pattern string
 		handler http.HandlerFunc
 	}{
+		{"/v1/auth/logout-all", authHandler.LogoutAll},
+		{"/v1/auth/me", authHandler.Me},
+		{"/v1/auth/devices", authHandler.Devices},
+		{"/v1/auth/devices/{id}", authHandler.Device},
 		{"/v1/status", status.ServeHTTP},
 		{"/v1/top", hn.Index},
 		{"/v1/articles/{itemId}", hn.Article},
@@ -78,7 +97,9 @@ func NewRouter(d RouterDeps) http.Handler {
 	}
 
 	var health http.Handler = http.HandlerFunc(healthHandler)
-	if d.ProtectHealth {
+	// JWT mode leaves /health public: the distroless healthcheck cannot log in.
+	// In dual mode with legacy keys, protect it with the API key as before.
+	if d.ProtectHealth && len(d.APIKeys) > 0 {
 		health = protect(health)
 	}
 	mux.Handle("/health", health)

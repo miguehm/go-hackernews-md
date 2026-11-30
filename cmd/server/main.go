@@ -11,11 +11,13 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata"
 
 	"hnmd/internal/api"
+	"hnmd/internal/auth"
 	"hnmd/internal/config"
 	"hnmd/internal/service"
 	"hnmd/internal/shopping"
@@ -28,8 +30,13 @@ var version = "dev"
 const shutdownTimeout = 5 * time.Second
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		os.Exit(healthcheck(os.Getenv, os.Stderr))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			os.Exit(healthcheck(os.Getenv, os.Stderr))
+		case "hash-password":
+			os.Exit(hashPassword(os.Stdin, os.Stdout, os.Stderr))
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Getenv, os.Stderr)
@@ -93,7 +100,29 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, ln net.L
 	logger.Info("shopping store loaded", "file", cfg.ShoppingFile, "items", shoppingStore.Count(), "currency", shopping.Currency)
 	logger.Info("cors allowlist", "origins", cfg.CORSOrigins)
 	if !cfg.AuthEnabled() {
-		logger.Warn("API key auth disabled (API_KEYS not set); /v1 endpoints are unauthenticated")
+		logger.Warn("authentication disabled (AUTH_MODE=legacy and API_KEYS not set); /v1 endpoints are unauthenticated")
+	}
+
+	var authService *auth.Service
+	if cfg.JWTAvailable() {
+		authService, err = auth.NewService(auth.ServiceConfig{
+			Username:               cfg.AuthUsername,
+			PasswordHash:           cfg.AuthPasswordHash,
+			Issuer:                 cfg.JWTIssuer,
+			Audience:               cfg.JWTAudience,
+			Secrets:                cfg.JWTSecrets,
+			AccessTTL:              cfg.JWTAccessTTL,
+			RefreshTTL:             cfg.AuthRefreshTTL,
+			WebRefreshTTL:          cfg.AuthWebRefreshTTL,
+			DeviceTTL:              cfg.JWTDeviceTTL,
+			File:                   cfg.AuthFile,
+			MaxConcurrentPasswords: cfg.AuthMaxConcurrentPasswords,
+		})
+		if err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("init auth: %w", err)
+		}
+		logger.Info("JWT auth enabled", "user", cfg.AuthUsername, "file", cfg.AuthFile, "mode", cfg.AuthMode)
 	}
 
 	handler := api.NewRouter(api.RouterDeps{
@@ -103,6 +132,8 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, ln net.L
 		APIKeys:                     cfg.APIKeys,
 		ProtectHealth:               cfg.ProtectHealth,
 		CORSOrigins:                 cfg.CORSOrigins,
+		Auth:                        authService,
+		AuthTrustedProxies:          cfg.AuthTrustedProxies,
 		PublicBaseURL:               cfg.PublicBaseURL,
 		TodoAllowInsecureWrites:     cfg.TodoAllowInsecureWrites,
 		TodoLocation:                cfg.TodoLocation,
@@ -153,6 +184,39 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger, ln net.L
 	return runErr
 }
 
+// hashPassword reads a password from stdin and writes its bcrypt hash to
+// stdout. Reading from stdin keeps the password out of shell history and
+// process arguments.
+func hashPassword(stdin io.Reader, stdout, stderr io.Writer) int {
+	const maxPasswordInput = 4096
+	data, err := io.ReadAll(io.LimitReader(stdin, maxPasswordInput+1))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if len(data) > maxPasswordInput {
+		fmt.Fprintln(stderr, "password input is too large")
+		return 1
+	}
+	password := strings.TrimRight(string(data), "\r\n")
+	if password == "" {
+		fmt.Fprintln(stderr, "password is empty")
+		return 1
+	}
+	hasher, err := auth.NewPasswordHasher(auth.DefaultBcryptCost)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	hash, err := hasher.Hash(password)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintln(stdout, hash)
+	return 0
+}
+
 // healthcheck probes GET /health on the local server and returns the process
 // exit code (0 healthy, 1 otherwise). It exists for Docker HEALTHCHECK in the
 // distroless image, which has no curl or shell.
@@ -169,7 +233,9 @@ func healthcheck(getenv func(string) string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if cfg.ProtectHealth && cfg.AuthEnabled() {
+	// /health is public when no legacy API key can authenticate the probe.
+	// Never index APIKeys[0] just because a JWT configuration exists.
+	if cfg.ProtectHealth && len(cfg.APIKeys) > 0 {
 		req.Header.Set("Authorization", "Bearer "+cfg.APIKeys[0])
 	}
 	// One-shot probe: no keep-alive, so no idle connection outlives it.

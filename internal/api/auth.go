@@ -11,10 +11,7 @@ import (
 // Keys are compared in constant time (via SHA-256 digests) to avoid timing and length leaks.
 // If keys is empty, all requests are rejected as unauthorized.
 func BearerAPIKeyAuth(keys []string) func(http.Handler) http.Handler {
-	allowed := make([][32]byte, 0, len(keys))
-	for _, k := range keys {
-		allowed = append(allowed, sha256.Sum256([]byte(k)))
-	}
+	allowed := allowedKeyDigests(keys)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			token, ok := bearerToken(r.Header.Get("Authorization"))
@@ -25,6 +22,14 @@ func BearerAPIKeyAuth(keys []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+func allowedKeyDigests(keys []string) [][32]byte {
+	allowed := make([][32]byte, 0, len(keys))
+	for _, key := range keys {
+		allowed = append(allowed, sha256.Sum256([]byte(key)))
+	}
+	return allowed
 }
 
 func bearerToken(header string) (string, bool) {

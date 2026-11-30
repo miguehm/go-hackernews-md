@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"hnmd/internal/auth"
 	"hnmd/internal/config"
 	"hnmd/internal/store"
 )
@@ -295,5 +296,86 @@ func TestHealthcheck(t *testing.T) {
 	}
 	if code := healthcheck(envFrom(map[string]string{"TOP_N": "0"}), io.Discard); code != 1 {
 		t.Fatalf("bad config: exit %d, want 1", code)
+	}
+}
+
+func TestHashPassword(t *testing.T) {
+	const password = "correct horse battery staple"
+	var out, errOut bytes.Buffer
+	if code := hashPassword(strings.NewReader(password+"\n"), &out, &errOut); code != 0 {
+		t.Fatalf("hashPassword exit = %d, stderr = %s", code, errOut.String())
+	}
+	hash := strings.TrimSpace(out.String())
+	if err := auth.ValidatePasswordHash(hash); err != nil {
+		t.Fatalf("invalid hash: %v", err)
+	}
+	hasher, err := auth.NewPasswordHasher(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasher.Verify(hash, password) {
+		t.Fatal("hash does not verify")
+	}
+}
+
+func TestHashPasswordRejectsInvalidInput(t *testing.T) {
+	for _, input := range []string{"", "\n", "short\n", strings.Repeat("a", 73) + "\n"} {
+		var out, errOut bytes.Buffer
+		if code := hashPassword(strings.NewReader(input), &out, &errOut); code == 0 {
+			t.Fatalf("hashPassword(%q) succeeded", input)
+		}
+		if out.Len() != 0 {
+			t.Fatalf("hashPassword(%q) wrote to stdout: %s", input, out.String())
+		}
+	}
+}
+
+func TestRunStartsWithJWT(t *testing.T) {
+	hasher, err := auth.NewPasswordHasher(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := hasher.Hash("correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	logs := &syncBuffer{}
+	err = run(ctx, envFrom(map[string]string{
+		"PORT":               "0",
+		"DATA_DIR":           t.TempDir(),
+		"AUTH_MODE":          "jwt",
+		"AUTH_USERNAME":      "migue",
+		"AUTH_PASSWORD_HASH": hash,
+		"JWT_SECRET":         strings.Repeat("a", 32),
+	}), logs)
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if !strings.Contains(logs.String(), "JWT auth enabled") {
+		t.Fatalf("logs missing JWT startup:\n%s", logs.String())
+	}
+}
+
+func TestHealthcheckJWTOnlyDoesNotPanic(t *testing.T) {
+	hasher, err := auth.NewPasswordHasher(4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash, err := hasher.Hash("correct horse battery staple")
+	if err != nil {
+		t.Fatal(err)
+	}
+	code := healthcheck(envFrom(map[string]string{
+		"PORT":               "1",
+		"AUTH_MODE":          "jwt",
+		"AUTH_USERNAME":      "migue",
+		"AUTH_PASSWORD_HASH": hash,
+		"JWT_SECRET":         strings.Repeat("a", 32),
+		"PROTECT_HEALTH":     "true",
+	}), io.Discard)
+	if code != 1 {
+		t.Fatalf("healthcheck exit = %d, want 1", code)
 	}
 }
