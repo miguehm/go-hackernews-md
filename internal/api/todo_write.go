@@ -23,12 +23,13 @@ func (h *TodoHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID      string   `json:"id"`
-		Text    string   `json:"text"`
-		Tags    []string `json:"tags"`
-		Details string   `json:"details"`
-		DueDate *string  `json:"due_date"`
-		Done    bool     `json:"done"`
+		ID       string   `json:"id"`
+		Text     string   `json:"text"`
+		Tags     []string `json:"tags"`
+		Details  string   `json:"details"`
+		DueDate  *string  `json:"due_date"`
+		Done     bool     `json:"done"`
+		ParentID *string  `json:"parent_id"`
 	}
 	if !h.decodeJSON(w, r, &req) {
 		return
@@ -45,6 +46,11 @@ func (h *TodoHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dueDate, err := todo.NormalizeDueDate(req.DueDate)
+	if err != nil {
+		writeTodoValidationError(w, err)
+		return
+	}
+	parentID, err := parseTodoParentID(req.ParentID)
 	if err != nil {
 		writeTodoValidationError(w, err)
 		return
@@ -68,6 +74,7 @@ func (h *TodoHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 		ID:        id,
 		Title:     title,
 		Tags:      tags,
+		ParentID:  parentID,
 		Details:   details,
 		DueDate:   dueDate,
 		Done:      req.Done,
@@ -90,23 +97,50 @@ func (h *TodoHandler) CreateTask(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusOK
 		}
 	}
-	if errors.Is(err, todo.ErrTaskLimit) {
-		writeTodoError(w, http.StatusBadRequest, "invalid_request", "task limit reached", "text", "")
+	switch {
+	case errors.Is(err, todo.ErrTaskLimit):
+		field := "text"
+		if parentID != nil {
+			field = "parent_id"
+		}
+		writeTodoError(w, http.StatusBadRequest, "invalid_request", "task limit reached", field, "")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, todo.ErrChildLimit):
+		writeTodoError(w, http.StatusBadRequest, "invalid_request", "subtask limit reached", "parent_id", "")
+		return
+	case errors.Is(err, todo.ErrDuplicateID):
+		writeTodoError(w, http.StatusBadRequest, "invalid_request", "task id already exists", "id", "")
+		return
+	case err != nil:
+		var validationErr *todo.ValidationError
+		if errors.As(err, &validationErr) {
+			writeTodoValidationError(w, err)
+			return
+		}
 		writeTodoError(w, http.StatusInternalServerError, "internal_error", "failed to save task", "", "")
 		return
 	}
 
-	data, err := json.Marshal(created)
+	view := h.viewTask(created)
+	data, err := json.Marshal(view)
 	if err != nil {
 		writeTodoError(w, http.StatusInternalServerError, "internal_error", "failed to encode response", "", "")
 		return
 	}
-	w.Header().Set("Location", "/v1/todos/tasks/"+created.ID)
-	w.Header().Set("ETag", `"`+strconv.Itoa(created.Revision)+`"`)
+	w.Header().Set("Location", "/v1/todos/tasks/"+view.ID)
+	w.Header().Set("ETag", `"`+strconv.Itoa(view.Revision)+`"`)
 	writeTodoJSON(w, status, data)
+}
+
+func parseTodoParentID(raw *string) (*string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	value := strings.TrimSpace(*raw)
+	if !todoTaskIDPattern.MatchString(value) {
+		return nil, &todo.ValidationError{Field: "parent_id", Message: "parent_id must be a valid task id"}
+	}
+	return &value, nil
 }
 
 func (h *TodoHandler) Task(w http.ResponseWriter, r *http.Request) {
@@ -133,13 +167,14 @@ func (h *TodoHandler) GetTask(w http.ResponseWriter, r *http.Request) {
 		writeTodoError(w, http.StatusNotFound, "not_found", "Task not found", "", id)
 		return
 	}
-	data, err := json.Marshal(task)
+	view := h.viewTask(task)
+	data, err := json.Marshal(view)
 	if err != nil {
 		writeTodoError(w, http.StatusInternalServerError, "internal_error", "failed to encode response", "", "")
 		return
 	}
-	w.Header().Set("ETag", `"`+strconv.Itoa(task.Revision)+`"`)
-	w.Header().Set("Last-Modified", httpTimeFromRFC3339(task.UpdatedAt))
+	w.Header().Set("ETag", `"`+strconv.Itoa(view.Revision)+`"`)
+	w.Header().Set("Last-Modified", httpTimeFromRFC3339(view.UpdatedAt))
 	writeTodoJSON(w, http.StatusOK, data)
 }
 
@@ -258,13 +293,97 @@ func (h *TodoHandler) UpdateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data, err := json.Marshal(updated)
+	view := h.viewTask(updated)
+	data, err := json.Marshal(view)
 	if err != nil {
 		writeTodoError(w, http.StatusInternalServerError, "internal_error", "failed to encode response", "", "")
 		return
 	}
-	w.Header().Set("ETag", `"`+strconv.Itoa(updated.Revision)+`"`)
-	w.Header().Set("Last-Modified", httpTimeFromRFC3339(updated.UpdatedAt))
+	w.Header().Set("ETag", `"`+strconv.Itoa(view.Revision)+`"`)
+	w.Header().Set("Last-Modified", httpTimeFromRFC3339(view.UpdatedAt))
+	writeTodoJSON(w, http.StatusOK, data)
+}
+
+func (h *TodoHandler) MoveTask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeTodoMethodNotAllowed(w, http.MethodPost)
+		return
+	}
+	if !h.requireWrites(w) {
+		return
+	}
+	id, ok := parseTodoTaskID(r.PathValue("id"))
+	if !ok {
+		writeTodoError(w, http.StatusNotFound, "not_found", "Task not found", "", r.PathValue("id"))
+		return
+	}
+	condition, hasCondition, err := parseIfMatch(r)
+	if err != nil {
+		writeTodoValidationError(w, err)
+		return
+	}
+	if !hasCondition {
+		writeIfMatchRequired(w)
+		return
+	}
+
+	var req struct {
+		ParentID json.RawMessage `json:"parent_id"`
+		Position *int            `json:"position"`
+	}
+	if !h.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.ParentID == nil {
+		writeTodoError(w, http.StatusBadRequest, "invalid_request", "parent_id is required (use null for a top-level task)", "parent_id", "")
+		return
+	}
+	if req.Position == nil {
+		writeTodoError(w, http.StatusBadRequest, "invalid_request", "position is required", "position", "")
+		return
+	}
+
+	var parentID *string
+	if strings.TrimSpace(string(req.ParentID)) != "null" {
+		var value string
+		if err := json.Unmarshal(req.ParentID, &value); err != nil {
+			writeTodoError(w, http.StatusBadRequest, "invalid_request", "parent_id must be a task id or null", "parent_id", "")
+			return
+		}
+		parentID, err = parseTodoParentID(&value)
+		if err != nil {
+			writeTodoValidationError(w, err)
+			return
+		}
+	}
+
+	moved, err := h.store.MoveIfRevision(id, condition.revisions, condition.force, parentID, *req.Position)
+	if errors.Is(err, todo.ErrNotFound) {
+		writeTodoError(w, http.StatusNotFound, "not_found", "Task not found", "", id)
+		return
+	}
+	var conflict *todo.RevisionConflictError
+	if errors.As(err, &conflict) {
+		writeRevisionConflict(w, conflict.CurrentRevision)
+		return
+	}
+	if errors.Is(err, todo.ErrChildLimit) {
+		writeTodoError(w, http.StatusBadRequest, "invalid_request", "subtask limit reached", "parent_id", "")
+		return
+	}
+	if err != nil {
+		writeTodoValidationError(w, err)
+		return
+	}
+
+	view := h.viewTask(moved)
+	data, err := json.Marshal(view)
+	if err != nil {
+		writeTodoError(w, http.StatusInternalServerError, "internal_error", "failed to encode response", "", "")
+		return
+	}
+	w.Header().Set("ETag", `"`+strconv.Itoa(view.Revision)+`"`)
+	w.Header().Set("Last-Modified", httpTimeFromRFC3339(view.UpdatedAt))
 	writeTodoJSON(w, http.StatusOK, data)
 }
 
@@ -290,6 +409,10 @@ func (h *TodoHandler) DeleteTask(w http.ResponseWriter, r *http.Request) {
 		var conflict *todo.RevisionConflictError
 		if errors.As(err, &conflict) {
 			writeRevisionConflict(w, conflict.CurrentRevision)
+			return
+		}
+		if errors.Is(err, todo.ErrHasChildren) {
+			writeTodoError(w, http.StatusConflict, "has_children", "task has subtasks; delete them first", "", id)
 			return
 		}
 		writeTodoError(w, http.StatusInternalServerError, "internal_error", "failed to delete task", "", "")

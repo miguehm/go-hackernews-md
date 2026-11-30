@@ -75,8 +75,8 @@ func TestStoreDetailsBackwardCompatibility(t *testing.T) {
 
 func TestNewStoreInvalidSchema(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "todos.json")
-	writeStoreFile(t, file, storeFile{SchemaVersion: 2})
-	if _, err := NewStore(file, 10); err == nil || !strings.Contains(err.Error(), "unsupported todo store schema version 2") {
+	writeStoreFile(t, file, storeFile{SchemaVersion: 3})
+	if _, err := NewStore(file, 10); err == nil || !strings.Contains(err.Error(), "unsupported todo store schema version 3") {
 		t.Fatalf("schema error = %v", err)
 	}
 }
@@ -293,6 +293,24 @@ func TestStoreWriteFailuresRollback(t *testing.T) {
 		}
 		if got, ok := st.Get("1"); !ok || got.Title != "one" {
 			t.Fatalf("delete was not rolled back: %+v, %v", got, ok)
+		}
+	})
+
+	t.Run("move", func(t *testing.T) {
+		st := newTestStore(t, 10)
+		if _, err := st.Create(makeTask("p", "parent")); err != nil {
+			t.Fatalf("Create parent: %v", err)
+		}
+		if _, err := st.Create(Task{ID: "c", Title: "child", ParentID: strPtr("p"), CreatedAt: "2026-11-22T10:00:00Z", UpdatedAt: "2026-11-22T10:00:00Z", Revision: 1}); err != nil {
+			t.Fatalf("Create child: %v", err)
+		}
+		breakStoreDir(t, st)
+		if _, err := st.MoveIfRevision("c", []int{1}, false, nil, 0); err == nil {
+			t.Fatal("expected save error")
+		}
+		got, ok := st.Get("c")
+		if !ok || got.ParentID == nil || *got.ParentID != "p" || got.Revision != 1 || got.Position != 0 {
+			t.Fatalf("move was not rolled back: %+v, %v", got, ok)
 		}
 	})
 }

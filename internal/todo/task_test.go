@@ -233,12 +233,13 @@ func TestFilterNormalized(t *testing.T) {
 		filter Filter
 		want   Filter
 	}{
-		{filter: Filter{Tag: "  CASA ", Status: "weird"}, want: Filter{Tag: "casa", Status: "open", DueDays: DefaultDueDays}},
-		{filter: Filter{}, want: Filter{Status: "open", DueDays: DefaultDueDays}},
-		{filter: Filter{Status: "done"}, want: Filter{Status: "done", DueDays: DefaultDueDays}},
-		{filter: Filter{Status: "all"}, want: Filter{Status: "all", DueDays: DefaultDueDays}},
-		{filter: Filter{Status: "due_soon", DueDays: 7}, want: Filter{Status: "due_soon", DueDays: 7}},
-		{filter: Filter{Status: "overdue"}, want: Filter{Status: "overdue", DueDays: DefaultDueDays}},
+		{filter: Filter{Tag: "  CASA ", Status: "weird"}, want: Filter{Tag: "casa", Status: "open", DueDays: DefaultDueDays, Sort: "due"}},
+		{filter: Filter{}, want: Filter{Status: "open", DueDays: DefaultDueDays, Sort: "due"}},
+		{filter: Filter{Status: "done"}, want: Filter{Status: "done", DueDays: DefaultDueDays, Sort: "due"}},
+		{filter: Filter{Status: "all"}, want: Filter{Status: "all", DueDays: DefaultDueDays, Sort: "due"}},
+		{filter: Filter{Status: "due_soon", DueDays: 7}, want: Filter{Status: "due_soon", DueDays: 7, Sort: "due"}},
+		{filter: Filter{Status: "overdue"}, want: Filter{Status: "overdue", DueDays: DefaultDueDays, Sort: "due"}},
+		{filter: Filter{Status: "all", Sort: "position"}, want: Filter{Status: "all", DueDays: DefaultDueDays, Sort: "position"}},
 	}
 	for _, tt := range tests {
 		if got := tt.filter.Normalized(); got != tt.want {

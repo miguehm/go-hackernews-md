@@ -91,10 +91,14 @@ func (h *TodoHandler) Index(w http.ResponseWriter, r *http.Request) {
 	limit := parseLimitParam(r, todoDefaultLimit, todoMaxLimit)
 	offset := parseOffset(r)
 	start, end := pageBounds(len(allItems), offset, limit)
-	items := append([]todo.Task{}, allItems[start:end]...)
+	views := todo.BuildViewMap(tasks)
+	items := make([]todo.TaskView, 0, end-start)
+	for _, task := range allItems[start:end] {
+		items = append(items, views[task.ID])
+	}
 	hasMore := end < len(allItems)
 
-	responseFilter := todoFilterJSON{Status: filter.Status, DueDays: filter.DueDays}
+	responseFilter := todoFilterJSON{Status: filter.Status, DueDays: filter.DueDays, Sort: filter.Sort}
 	if filter.Tag != "" {
 		value := filter.Tag
 		responseFilter.Tag = &value
@@ -111,9 +115,9 @@ func (h *TodoHandler) Index(w http.ResponseWriter, r *http.Request) {
 		Truncated     bool            `json:"truncated"`
 		HasMore       bool            `json:"has_more"`
 		NextOffset    *int            `json:"next_offset"`
-		Items         []todo.Task     `json:"items"`
+		Items         []todo.TaskView `json:"items"`
 	}{
-		SchemaVersion: 1,
+		SchemaVersion: todo.APISchemaVersion,
 		GeneratedAt:   h.indexGeneratedAt(modified),
 		Filter:        responseFilter,
 		Counts:        counts,
@@ -205,7 +209,7 @@ func (h *TodoHandler) Tags(w http.ResponseWriter, r *http.Request) {
 		HasMore       bool            `json:"has_more"`
 		NextOffset    *int            `json:"next_offset"`
 	}{
-		SchemaVersion: 1,
+		SchemaVersion: todo.APISchemaVersion,
 		GeneratedAt:   h.indexGeneratedAt(modified),
 		Counts:        counts,
 		Tags:          tags,
@@ -267,14 +271,15 @@ func (h *TodoHandler) Top(w http.ResponseWriter, r *http.Request) {
 	now := h.nowTime()
 	nowRFC3339 := now.UTC().Format(time.RFC3339)
 	counts := todo.ComputeCountsWith(tasks, todo.CountOptions{Now: now, Location: location})
-	open := todo.FilterTasksAt(tasks, todo.Filter{Status: "open", Location: location}, now)
+	topFilter := todo.Filter{Status: "open", Location: location, Sort: "position"}
+	open := todo.FilterTasksAt(tasks, topFilter, now)
 	updatedAt := nowRFC3339
 	if last := h.store.LastModified(); !last.IsZero() {
 		updatedAt = last.UTC().Format(time.RFC3339)
 	}
 
 	items := make([]store.IndexItem, 0, 1+len(tasks))
-	markdownAll, _ := h.renderMarkdown(tasks, todo.Filter{Status: "open", Location: location}, counts, now)
+	markdownAll, _ := h.renderMarkdown(tasks, topFilter, counts, now)
 	items = append(items, h.topItem(r, "todos", 1, fmt.Sprintf("Todos (%d abiertas)", len(open)), "/v1/todos.md", "todos.md", markdownAll, updatedAt))
 
 	if r.URL.Query().Get("tags") == "true" {
@@ -285,7 +290,7 @@ func (h *TodoHandler) Top(w http.ResponseWriter, r *http.Request) {
 			}
 			path := "/v1/todos/tags/" + tagCount.Tag + ".md"
 			filename := "todos-" + tagCount.Tag + ".md"
-			filter := todo.Filter{Tag: tagCount.Tag, Status: "open", Location: location}
+			filter := todo.Filter{Tag: tagCount.Tag, Status: "open", Location: location, Sort: "position"}
 			markdown, _ := h.renderMarkdown(tasks, filter, counts, now)
 			id := "todos-tag-" + tagCount.Tag
 			items = append(items, h.topItem(r, id, len(items)+1, fmt.Sprintf("#%s (%d abiertas)", tagCount.Tag, tagCount.Open), path, filename, markdown, updatedAt))

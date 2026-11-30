@@ -30,6 +30,7 @@ func todoTestMux(h *TodoHandler) *http.ServeMux {
 	mux.Handle("/v1/todos/top", http.HandlerFunc(h.Top))
 	mux.Handle("/v1/todos/tasks", http.HandlerFunc(h.Tasks))
 	mux.Handle("/v1/todos/tasks/{id}", http.HandlerFunc(h.Task))
+	mux.Handle("/v1/todos/tasks/{id}/move", http.HandlerFunc(h.MoveTask))
 	return mux
 }
 
@@ -87,7 +88,7 @@ func TestTodoIndex(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.SchemaVersion != 1 || resp.GeneratedAt == "" {
+	if resp.SchemaVersion != todo.APISchemaVersion || resp.GeneratedAt == "" {
 		t.Fatalf("unexpected envelope: %+v", resp)
 	}
 	if resp.Filter.Tag != nil || resp.Filter.Status != "all" {
@@ -386,6 +387,7 @@ func TestTodoWritesForbidden(t *testing.T) {
 	for _, req := range []*http.Request{
 		httptest.NewRequest(http.MethodPost, "/v1/todos/tasks", strings.NewReader(`{"text":"x"}`)),
 		httptest.NewRequest(http.MethodPatch, "/v1/todos/tasks/a1", strings.NewReader(`{"done":true}`)),
+		httptest.NewRequest(http.MethodPost, "/v1/todos/tasks/a1/move", strings.NewReader(`{"parent_id":null,"position":0}`)),
 		httptest.NewRequest(http.MethodDelete, "/v1/todos/tasks/a1", nil),
 	} {
 		req.Header.Set("Content-Type", "application/json")
@@ -429,6 +431,7 @@ func TestTodoInvalidRequests(t *testing.T) {
 		{name: "invalid tag", method: http.MethodPost, path: "/v1/todos/tasks", body: `{"text":"x","tags":["bad tag"]}`, contentType: "application/json", wantStatus: http.StatusBadRequest, wantField: "tags"},
 		{name: "wrong content type", method: http.MethodPost, path: "/v1/todos/tasks", body: `{"text":"x"}`, contentType: "text/plain", wantStatus: http.StatusBadRequest, wantField: "content_type"},
 		{name: "empty patch", method: http.MethodPatch, path: "/v1/todos/tasks/a1", body: `{}`, contentType: "application/json", wantStatus: http.StatusBadRequest, wantField: "body"},
+		{name: "patch parent not allowed", method: http.MethodPatch, path: "/v1/todos/tasks/a1", body: `{"parent_id":"p"}`, contentType: "application/json", wantStatus: http.StatusBadRequest, wantField: "body"},
 		{name: "body too large", method: http.MethodPost, path: "/v1/todos/tasks", body: `{"text":"` + strings.Repeat("x", 70000) + `"}`, contentType: "application/json", wantStatus: http.StatusRequestEntityTooLarge, wantField: "body"},
 		{name: "invalid query tag", method: http.MethodGet, path: "/v1/todos?tag=bad%20tag", wantStatus: http.StatusBadRequest, wantField: "tag"},
 	}

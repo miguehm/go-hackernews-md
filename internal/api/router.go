@@ -85,6 +85,7 @@ func NewRouter(d RouterDeps) http.Handler {
 		{"/v1/todos/top", todos.Top},
 		{"/v1/todos/tasks", todos.Tasks},
 		{"/v1/todos/tasks/{id}", todos.Task},
+		{"/v1/todos/tasks/{id}/move", todos.MoveTask},
 		{"/v1/shopping", shoppingHandler.Index},
 		{"/v1/shopping/tags", shoppingHandler.Tags},
 		{"/v1/shopping/items", shoppingHandler.Items},

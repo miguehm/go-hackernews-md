@@ -19,15 +19,25 @@ const (
 	MaxTextChars    = 300 // Unicode code points, per the OpenAPI maxLength contract
 	MaxTitleChars   = 200
 	MaxDetailsBytes = 1000
+	MaxChildren     = 100
 
 	// DueDateLayout is the canonical, timezone-free wire format for deadlines.
 	DueDateLayout  = "2006-01-02"
 	DefaultDueDays = 3
 	MaxDueDays     = 30
+
+	// StoreSchemaVersion is the on-disk schema. Version 1 is still readable
+	// and is migrated in memory to version 2.
+	StoreSchemaVersion = 2
+	// APISchemaVersion is the schema_version returned by the todo JSON indexes.
+	APISchemaVersion = 2
 )
 
 var ErrNotFound = errors.New("task not found")
 var ErrTaskLimit = errors.New("task limit reached")
+var ErrChildLimit = errors.New("child task limit reached")
+var ErrHasChildren = errors.New("task has children")
+var ErrDuplicateID = errors.New("duplicate task id")
 
 var errTextLength = fmt.Sprintf("text must be between 1 and %d characters", MaxTextChars)
 
@@ -62,6 +72,8 @@ type Task struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
 	Tags      []string `json:"tags"`
+	ParentID  *string  `json:"parent_id"`
+	Position  int      `json:"position"`
 	Details   string   `json:"details,omitempty"`
 	DueDate   *string  `json:"due_date,omitempty"`
 	Done      bool     `json:"done"`
@@ -69,6 +81,58 @@ type Task struct {
 	UpdatedAt string   `json:"updated_at"`
 	DoneAt    *string  `json:"done_at"`
 	Revision  int      `json:"revision"`
+}
+
+// TaskView is the API representation of a task. The progress fields are
+// derived from the store on every read and are never persisted.
+type TaskView struct {
+	Task
+	ChildrenTotal int `json:"children_total"`
+	ChildrenOpen  int `json:"children_open"`
+	ChildrenDone  int `json:"children_done"`
+}
+
+type ChildCounts struct {
+	Total int
+	Open  int
+	Done  int
+}
+
+// BuildViewMap computes child progress for every task in one pass. Progress
+// always reflects the whole store, not the filtered page being returned.
+func BuildViewMap(tasks []Task) map[string]TaskView {
+	byID := make(map[string]Task, len(tasks))
+	counts := make(map[string]ChildCounts, len(tasks))
+	for _, task := range tasks {
+		byID[task.ID] = task
+	}
+	for _, task := range tasks {
+		if task.ParentID == nil {
+			continue
+		}
+		if _, ok := byID[*task.ParentID]; !ok {
+			continue
+		}
+		entry := counts[*task.ParentID]
+		entry.Total++
+		if task.Done {
+			entry.Done++
+		} else {
+			entry.Open++
+		}
+		counts[*task.ParentID] = entry
+	}
+	views := make(map[string]TaskView, len(tasks))
+	for _, task := range tasks {
+		entry := counts[task.ID]
+		views[task.ID] = TaskView{
+			Task:          task,
+			ChildrenTotal: entry.Total,
+			ChildrenOpen:  entry.Open,
+			ChildrenDone:  entry.Done,
+		}
+	}
+	return views
 }
 
 type Counts struct {
@@ -93,6 +157,9 @@ type Filter struct {
 	Status   string
 	DueDays  int
 	Location *time.Location
+	// Sort is "due" (legacy) or "position" (manual). The zero value keeps the
+	// legacy order for library callers; the HTTP layer defaults to "position".
+	Sort string
 }
 
 // CountOptions controls the reference date and horizon used for the deadline
@@ -126,6 +193,11 @@ func (f Filter) Normalized() Filter {
 	}
 	if f.DueDays <= 0 {
 		f.DueDays = DefaultDueDays
+	}
+	switch f.Sort {
+	case "position":
+	default:
+		f.Sort = "due"
 	}
 	return f
 }
@@ -275,7 +347,8 @@ func NewID() (string, error) {
 func CloneTask(t Task) Task {
 	cloned := t
 	if t.Tags != nil {
-		cloned.Tags = append([]string(nil), t.Tags...)
+		cloned.Tags = make([]string, len(t.Tags))
+		copy(cloned.Tags, t.Tags)
 	}
 	if t.DoneAt != nil {
 		doneAt := *t.DoneAt
@@ -284,6 +357,10 @@ func CloneTask(t Task) Task {
 	if t.DueDate != nil {
 		dueDate := *t.DueDate
 		cloned.DueDate = &dueDate
+	}
+	if t.ParentID != nil {
+		parentID := *t.ParentID
+		cloned.ParentID = &parentID
 	}
 	return cloned
 }

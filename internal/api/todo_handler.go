@@ -74,6 +74,14 @@ func (h *TodoHandler) nowRFC3339() string {
 	return h.nowTime().UTC().Format(time.RFC3339)
 }
 
+func (h *TodoHandler) viewTask(task todo.Task) todo.TaskView {
+	views := todo.BuildViewMap(h.store.Snapshot())
+	if view, ok := views[task.ID]; ok {
+		return view
+	}
+	return todo.TaskView{Task: task}
+}
+
 func displayTime(now time.Time, location *time.Location) string {
 	if location == nil {
 		location = time.UTC

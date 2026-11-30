@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: hnmd API — KindleHome (file-based)
-  version: 1.10.0
+  version: 2.0.0
   license:
     name: MIT
     url: https://opensource.org/licenses/MIT
@@ -499,7 +499,7 @@ paths:
                 ready:
                   value:
                     schema_version: 1
-                    version: 1.10.0
+                    version: 2.0.0
                     auth_enabled: true
                     ready: true
                     snapshot_generated_at: '2026-11-22T14:00:00Z'
@@ -746,9 +746,18 @@ paths:
         `offset`/`limit`. `counts` y `tags` son recuentos globales; `items` es
         la página filtrada. Si `truncated` es true sin `has_more`, la página se
         recortó por el límite de 128 KiB; si `has_more`, usa `next_offset`.
+
+        Las tareas se devuelven planas y en pre-order (raíz seguida de sus
+        subtareas). El orden por defecto es manual (`sort=position`). Si un
+        filtro deja fuera a un padre, sus hijos pueden aparecer con un
+        `parent_id` que no está en `items`; el cliente debe tratarlos como
+        raíces de esa vista y pedir `status=all` para reconstruir el árbol
+        completo. El progreso de cada raíz siempre se calcula sobre el store
+        completo.
       parameters:
         - $ref: '#/components/parameters/TagQuery'
         - $ref: '#/components/parameters/StatusQuery'
+        - $ref: '#/components/parameters/SortQuery'
         - $ref: '#/components/parameters/DueDaysQuery'
         - $ref: '#/components/parameters/TimezoneQuery'
         - $ref: '#/components/parameters/IfNoneMatch'
@@ -778,11 +787,12 @@ paths:
               examples:
                 open:
                   value:
-                    schema_version: 1
+                    schema_version: 2
                     generated_at: '2026-11-22T14:00:00Z'
                     filter:
                       tag: null
                       status: open
+                      sort: position
                       due_days: 3
                     counts:
                       open: 8
@@ -813,6 +823,11 @@ paths:
                       - id: a1b2c3d4e5f6a7b8
                         title: Comprar leche
                         tags: [casa, urgente]
+                        parent_id: null
+                        position: 0
+                        children_total: 0
+                        children_open: 0
+                        children_done: 0
                         details: 'Llamar a la tienda antes de las 18:00'
                         due_date: '2026-11-30'
                         done: false
@@ -836,9 +851,14 @@ paths:
         Markdown para KindleHome/KOReader. Es mutable: el cliente debe
         re-descargarlo en cada refresco; no aplicar la política de
         "solo si falta el archivo local" usada para artículos HN.
+
+        Las raíces se agrupan por tag primario y sus subtareas se anidan con
+        2 espacios por nivel. El orden por defecto es manual (`sort=position`);
+        `sort=due` conserva el orden anterior.
       parameters:
         - $ref: '#/components/parameters/TagQuery'
         - $ref: '#/components/parameters/StatusQuery'
+        - $ref: '#/components/parameters/SortQuery'
         - $ref: '#/components/parameters/DueDaysQuery'
         - $ref: '#/components/parameters/TimezoneQuery'
       responses:
@@ -855,6 +875,7 @@ paths:
       parameters:
         - $ref: '#/components/parameters/TagQuery'
         - $ref: '#/components/parameters/StatusQuery'
+        - $ref: '#/components/parameters/SortQuery'
         - $ref: '#/components/parameters/DueDaysQuery'
         - $ref: '#/components/parameters/TimezoneQuery'
       responses:
@@ -904,7 +925,7 @@ paths:
               examples:
                 default:
                   value:
-                    schema_version: 1
+                    schema_version: 2
                     generated_at: '2026-11-22T14:00:00Z'
                     counts:
                       open: 8
@@ -952,10 +973,13 @@ paths:
       operationId: downloadTodosTagMarkdown
       summary: Markdown filtrado por tag
       description: |
-        Lista plana de tareas que contienen el tag. No agrupa por tag primario.
-        Si el tag no existe, devuelve 200 con un listado vacío.
+        Tareas que contienen el tag, renderizadas como un bosque: si una raíz y
+        sus subtareas coinciden, se anidan; si solo coincide una subtarea, se
+        muestra como raíz. No agrupa por tag primario. Si el tag no existe,
+        devuelve 200 con un listado vacío.
       parameters:
         - $ref: '#/components/parameters/StatusQuery'
+        - $ref: '#/components/parameters/SortQuery'
         - $ref: '#/components/parameters/DueDaysQuery'
         - $ref: '#/components/parameters/TimezoneQuery'
       responses:
@@ -971,6 +995,7 @@ paths:
       summary: Consulta disponibilidad y tamaño sin descargar el cuerpo
       parameters:
         - $ref: '#/components/parameters/StatusQuery'
+        - $ref: '#/components/parameters/SortQuery'
         - $ref: '#/components/parameters/DueDaysQuery'
         - $ref: '#/components/parameters/TimezoneQuery'
       responses:
@@ -1068,6 +1093,11 @@ paths:
         elimina del título. `tags` añade tags explícitos. Resultado:
         tags parseados + explícitos, sin duplicados, máximo 10.
         `details` es una nota opcional de hasta 1000 bytes.
+
+        `parent_id` convierte la tarea en subtarea de una raíz existente. Solo
+        se permite un nivel: el padre debe ser una raíz y la nueva tarea se
+        añade al final de sus hermanas. Si el `id` ya existe, la petición es
+        idempotente y no mueve la tarea.
       requestBody:
         required: true
         content:
@@ -1117,6 +1147,11 @@ paths:
                     id: a1b2c3d4e5f6a7b8
                     title: Comprar leche
                     tags: [casa, urgente]
+                    parent_id: null
+                    position: 0
+                    children_total: 0
+                    children_open: 0
+                    children_done: 0
                     details: 'Llamar a la tienda antes de las 18:00'
                     done: false
                     created_at: '2026-11-22T14:00:00Z'
@@ -1161,6 +1196,11 @@ paths:
                     id: a1b2c3d4e5f6a7b8
                     title: Comprar leche
                     tags: [casa, urgente]
+                    parent_id: null
+                    position: 0
+                    children_total: 1
+                    children_open: 1
+                    children_done: 0
                     details: 'Llamar a la tienda antes de las 18:00'
                     done: false
                     created_at: '2026-11-22T13:00:00Z'
@@ -1189,6 +1229,8 @@ paths:
         sobre los hashtags de `text`.
         Si `details` está presente, reemplaza la nota (vacía la borra).
         Si `done` está presente, cambia el estado y `done_at`.
+        Este endpoint no cambia `parent_id` ni `position`; para mover la tarea
+        se usa `POST /todos/tasks/{id}/move`.
 
         Requiere `If-Match` con la revisión actual o `*`. Sin cabecera:
         `428 precondition_required`; con revisión obsoleta:
@@ -1226,6 +1268,11 @@ paths:
                     id: a1b2c3d4e5f6a7b8
                     title: Comprar leche entera
                     tags: [casa]
+                    parent_id: null
+                    position: 0
+                    children_total: 1
+                    children_open: 1
+                    children_done: 0
                     details: 'Llamar a la tienda antes de las 18:00'
                     done: false
                     created_at: '2026-11-22T13:00:00Z'
@@ -1258,6 +1305,8 @@ paths:
         Requiere `If-Match` con la revisión actual o `*`. Devuelve `204` aunque
         la tarea ya no exista. Sin cabecera: `428 precondition_required`; con
         revisión obsoleta: `412 revision_conflict` con `current_revision`.
+        Si la tarea tiene subtareas devuelve `409 has_children`: hay que
+        borrarlas primero; no hay borrado en cascada.
       responses:
         '204':
           description: Tarea borrada o ya inexistente
@@ -1265,8 +1314,90 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/HasChildren'
         '412':
           $ref: '#/components/responses/RevisionConflict'
+        '428':
+          $ref: '#/components/responses/PreconditionRequired'
+        default:
+          $ref: '#/components/responses/Error'
+  /todos/tasks/{id}/move:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    post:
+      tags: [todos]
+      operationId: moveTodoTask
+      summary: Mover o reordenar una tarea
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+      description: |
+        Cambia `parent_id` y/o `position` de forma atómica. `parent_id: null`
+        mueve la tarea a raíz; un ID la convierte en subtarea de esa raíz.
+        `position` es el índice final entre los hermanos, base 0; si excede el
+        número de hermanos se normaliza al final.
+
+        Solo hay un nivel: una tarea con subtareas no puede moverse bajo otra
+        tarea, y una subtarea no puede convertirse en padre. La tarea movida
+        incrementa su `revision`; los hermanos reordenados no. Requiere
+        `If-Match` con la revisión actual o `*`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoveTodoTaskRequest'
+            examples:
+              toRoot:
+                value:
+                  parent_id: null
+                  position: 0
+              underParent:
+                value:
+                  parent_id: a1b2c3d4e5f6a7b8
+                  position: 2
+      responses:
+        '200':
+          description: Tarea movida
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Last-Modified:
+              $ref: '#/components/headers/LastModified'
+            Cache-Control:
+              $ref: '#/components/headers/CacheControl'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TodoTask'
+              examples:
+                moved:
+                  value:
+                    id: c1d2e3f4a5b6c7d8
+                    title: Comprar leche
+                    tags: [casa]
+                    parent_id: a1b2c3d4e5f6a7b8
+                    position: 0
+                    children_total: 0
+                    children_open: 0
+                    children_done: 0
+                    done: false
+                    created_at: '2026-11-22T13:00:00Z'
+                    updated_at: '2026-11-22T16:00:00Z'
+                    done_at: null
+                    revision: 3
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '412':
+          $ref: '#/components/responses/RevisionConflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '428':
           $ref: '#/components/responses/PreconditionRequired'
         default:
@@ -1898,7 +2029,8 @@ components:
       description: |
         Revisión esperada de la tarea o del ítem de compra: `"N"`, `W/"N"`,
         lista separada por comas o `*`. Obligatoria en PATCH/DELETE
-        individuales; las operaciones masivas no la usan.
+        individuales y en `/todos/tasks/{id}/move`; las operaciones masivas no
+        la usan.
     TagQuery:
       in: query
       name: tag
@@ -1919,6 +2051,18 @@ components:
         Estado a incluir. `due_soon` (fecha entre hoy y hoy + `due_days`) y
         `overdue` (fecha anterior a hoy) solo incluyen tareas abiertas. `all`
         incluye todas, abiertas y terminadas.
+    SortQuery:
+      in: query
+      name: sort
+      required: false
+      schema:
+        type: string
+        enum: [position, due]
+        default: position
+      description: |
+        Orden de las tareas. `position` usa el orden manual persistido
+        (por defecto); `due` conserva el orden anterior por fecha límite,
+        tag primario y creación. Valores inválidos → 400 con `field: sort`.
     DueDaysQuery:
       in: query
       name: due_days
@@ -2203,6 +2347,18 @@ components:
                 error: not_found
                 message: Task not found
                 task_id: a1b2c3d4e5f6a7b8
+    HasChildren:
+      description: La tarea tiene subtareas y no se puede borrar sin borrarlas antes.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            has_children:
+              value:
+                error: has_children
+                message: task has subtasks; delete them first
+                task_id: a1b2c3d4e5f6a7b8
     PayloadTooLarge:
       description: Cuerpo demasiado grande
       content:
@@ -2246,6 +2402,10 @@ components:
                 > 8 abiertas · 2 hechas · 2026-11-22 14:00
 
                 ## #casa
+                - [ ] Reformar baño
+                  - [x] Elegir azulejos
+                  - [ ] Llamar al fontanero
+                    Pedir presupuesto antes del viernes
                 - [ ] Comprar leche #urgente
                   Llamar a la tienda antes de las 18:00
                 - [ ] Pagar alquiler (vence 2026-11-30)
@@ -2292,6 +2452,10 @@ components:
 
                 > 3 abiertas · 1 hecha · 2026-11-22 14:00
 
+                - [ ] Reformar baño
+                  - [x] Elegir azulejos
+                  - [ ] Llamar al fontanero
+                    Pedir presupuesto antes del viernes
                 - [ ] Comprar leche #urgente
                   Llamar a la tienda antes de las 18:00
                 - [ ] Pagar alquiler
@@ -2393,7 +2557,7 @@ components:
           example: 1
         version:
           type: string
-          example: 1.10.0
+          example: 2.0.0
         auth_enabled:
           type: boolean
           example: true
@@ -2595,6 +2759,7 @@ components:
             - payload_too_large
             - precondition_required
             - revision_conflict
+            - has_children
             - internal_error
         message:
           type: string
@@ -2622,7 +2787,19 @@ components:
 
     TodoTask:
       type: object
-      required: [id, title, tags, done, created_at, updated_at, revision]
+      required:
+        - id
+        - title
+        - tags
+        - parent_id
+        - position
+        - children_total
+        - children_open
+        - children_done
+        - done
+        - created_at
+        - updated_at
+        - revision
       properties:
         id:
           type: string
@@ -2639,11 +2816,39 @@ components:
           uniqueItems: true
           description: |
             Tags canónicos en minúsculas. El primer elemento es el tag
-            primario y se usa para agrupar en Markdown. Puede estar vacío.
+            primario y se usa para agrupar raíces en Markdown. Puede estar
+            vacío; las subtareas no heredan tags.
           items:
             type: string
             pattern: '^[a-z0-9][a-z0-9_-]{0,31}$'
             example: casa
+        parent_id:
+          type: string
+          nullable: true
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          description: |
+            `null` para una tarea raíz; ID de la raíz padre para una subtarea.
+            Solo existe un nivel de anidación.
+          example: null
+        position:
+          type: integer
+          minimum: 0
+          description: |
+            Orden manual entre hermanos, base 0. Las raíces se ordenan entre
+            raíces y las subtareas entre las del mismo padre.
+          example: 0
+        children_total:
+          type: integer
+          minimum: 0
+          description: Número total de subtareas. Solo lectura.
+        children_open:
+          type: integer
+          minimum: 0
+          description: Subtareas abiertas. Solo lectura.
+        children_done:
+          type: integer
+          minimum: 0
+          description: Subtareas hechas. Solo lectura.
         details:
           type: string
           maxLength: 1000
@@ -2660,8 +2865,9 @@ components:
           description: |
             Fecha límite opcional en `YYYY-MM-DD` (UTC, sin hora). `null` o
             ausente significa que la tarea no tiene fecha límite. Se renderiza
-            como `(vence YYYY-MM-DD)` en el Markdown. Las tareas abiertas con
-            fecha se ordenan primero por fecha ascendente. Ausente en tareas
+            como `(vence YYYY-MM-DD)` en el Markdown. Con `sort=due`, las
+            tareas abiertas con fecha se ordenan primero por fecha ascendente;
+            con el orden manual por defecto manda `position`. Ausente en tareas
             creadas antes de la versión 1.4.0.
           example: '2026-11-30'
         done:
@@ -2747,14 +2953,14 @@ components:
       properties:
         schema_version:
           type: integer
-          example: 1
+          example: 2
         generated_at:
           type: string
           format: date-time
           description: Última modificación del store de tareas (UTC); estable entre escrituras.
         filter:
           type: object
-          required: [status]
+          required: [status, sort]
           properties:
             tag:
               type: string
@@ -2762,6 +2968,10 @@ components:
             status:
               type: string
               enum: [open, done, all, due_soon, overdue]
+            sort:
+              type: string
+              enum: [position, due]
+              description: Orden efectivo aplicado a `items`.
             due_days:
               type: integer
               minimum: 1
@@ -2797,6 +3007,10 @@ components:
           description: Siguiente `offset` cuando `has_more` es true.
         items:
           type: array
+          description: |
+            Página en pre-order: una raíz seguida de sus subtareas. Un filtro
+            puede omitir al padre; en ese caso el cliente trata la subtarea
+            como raíz de la vista.
           items:
             $ref: '#/components/schemas/TodoTask'
 
@@ -2816,7 +3030,7 @@ components:
       properties:
         schema_version:
           type: integer
-          example: 1
+          example: 2
         generated_at:
           type: string
           format: date-time
@@ -2874,6 +3088,16 @@ components:
             Texto de la tarea. Los hashtags se extraen, se normalizan a
             minúsculas y se eliminan del título.
           example: 'Comprar leche #casa #urgente'
+        parent_id:
+          type: string
+          nullable: true
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          description: |
+            ID de la tarea raíz de la que esta tarea es subtarea. `null` o
+            ausente crea una raíz. El padre debe existir y ser raíz; no se
+            permiten nietos. La nueva subtarea se añade al final de sus
+            hermanas.
+          example: null
         tags:
           type: array
           maxItems: 10
@@ -2942,6 +3166,27 @@ components:
         done:
           type: boolean
           description: Cambia el estado y actualiza `done_at`.
+
+    MoveTodoTaskRequest:
+      type: object
+      required: [parent_id, position]
+      additionalProperties: false
+      properties:
+        parent_id:
+          type: string
+          nullable: true
+          pattern: '^[A-Za-z0-9_-]{1,64}$'
+          description: |
+            Raíz destino de la subtarea, o `null` para moverla a raíz. El padre
+            debe existir y ser una raíz.
+          example: a1b2c3d4e5f6a7b8
+        position:
+          type: integer
+          minimum: 0
+          description: |
+            Índice final entre los hermanos del padre destino, base 0. Si es
+            mayor que el número de hermanos, se normaliza al final.
+          example: 0
 
     ShoppingItem:
       type: object

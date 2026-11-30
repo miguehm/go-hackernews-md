@@ -51,6 +51,16 @@ func (h *TodoHandler) parseTodoFilter(r *http.Request) (todo.Filter, error) {
 	if values, ok := r.URL.Query()["status"]; ok && len(values) > 0 {
 		status = values[0]
 	}
+	sortMode := "position"
+	if values, ok := r.URL.Query()["sort"]; ok && len(values) > 0 {
+		sortMode = strings.TrimSpace(values[0])
+	}
+	if sortMode == "" {
+		sortMode = "position"
+	}
+	if sortMode != "position" && sortMode != "due" {
+		return todo.Filter{}, &todo.ValidationError{Field: "sort", Message: "sort must be position or due"}
+	}
 	days, err := parseDueDays(r)
 	if err != nil {
 		return todo.Filter{}, err
@@ -59,7 +69,7 @@ func (h *TodoHandler) parseTodoFilter(r *http.Request) (todo.Filter, error) {
 	if err != nil {
 		return todo.Filter{}, err
 	}
-	return todo.Filter{Tag: tag, Status: status, DueDays: days, Location: location}.Normalized(), nil
+	return todo.Filter{Tag: tag, Status: status, DueDays: days, Location: location, Sort: sortMode}.Normalized(), nil
 }
 
 func parseTodoTaskID(raw string) (string, bool) {
@@ -158,4 +168,5 @@ type todoFilterJSON struct {
 	Tag     *string `json:"tag"`
 	Status  string  `json:"status"`
 	DueDays int     `json:"due_days,omitempty"`
+	Sort    string  `json:"sort"`
 }

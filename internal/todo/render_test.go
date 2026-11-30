@@ -242,7 +242,7 @@ func TestRenderMarkdownTagMetadata(t *testing.T) {
 
 func TestRenderFlatEmpty(t *testing.T) {
 	var b strings.Builder
-	renderFlat(&b, nil, nil, "all", "casa")
+	renderFlat(&b, forest{}, nil, nil, "all", "casa")
 	if b.String() != "_No hay tareas._\n" {
 		t.Fatalf("renderFlat = %q", b.String())
 	}

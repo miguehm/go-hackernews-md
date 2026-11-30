@@ -176,6 +176,7 @@ func TestTodoRoutesRejectWrongMethods(t *testing.T) {
 		{path: "/v1/todos/top", allow: http.MethodGet},
 		{path: "/v1/todos.md", allow: "GET, HEAD"},
 		{path: "/v1/todos/tasks/a1", allow: "GET, PATCH, DELETE"},
+		{path: "/v1/todos/tasks/a1/move", allow: http.MethodPost},
 	}
 	for _, tt := range tests {
 		t.Run(tt.path, func(t *testing.T) {
